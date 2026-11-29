@@ -1157,9 +1157,10 @@
 .pwa-mode .sidebar .sb-item[data-tab="soon"],
 .pwa-mode .sidebar .sb-item[data-tab="lowrisk"]{ display:none }
 .pwa-mode .app{ padding-bottom:76px }
-.pwa-mode .db-tabs{ flex-wrap:nowrap; overflow-x:auto; -webkit-overflow-scrolling:touch; padding-bottom:4px; scrollbar-width:none }
-.pwa-mode .db-tabs::-webkit-scrollbar{ display:none }
-.pwa-mode .db-tabs button{ flex:0 0 auto; white-space:nowrap }
+/* 数据浏览子模块 tab：改成**换行**（wrap），手机上自动折行、不横向滑动。
+   原来 nowrap + overflow-x:auto 会超出屏幕需要左右滑，用户嫌烦。 */
+.pwa-mode .db-tabs{ flex-wrap:wrap }
+.pwa-mode .db-tabs button{ white-space:nowrap }
 </style>
 </head>
 <body>
@@ -9989,6 +9990,13 @@ const markPoint = (stockCfg.chan && chan.points.length)? {
     const defStart=data.length?Math.max(0,(data.length-showN)/data.length*100):0;
     const keepZ=(_zoom && _zoom.len===data.length);
   const zStart=keepZ?_zoom.s:defStart, zEnd=keepZ?_zoom.e:100;
+  /* 窄屏（手机）下主图铺满：默认 right:196 是给筹码峰让位，手机 390px 宽里 196px 占了快一半，
+     主图被压得又窄又小。手机上把主图留白收紧、筹码峰收窄，让 K 线尽量铺满可用宽度。 */
+  const _narrow = (typeof window !== 'undefined' && window.innerWidth <= 768);
+  const _gLeft = _narrow ? 46 : 62;
+  const _gRight = _narrow ? (chipOn ? 92 : 40) : (chipOn ? 196 : 44);
+  const _chipW = _narrow ? 54 : 88;
+  const _chipRight = _narrow ? 34 : 52;
   const option={
     backgroundColor:'transparent',
     animation:false,
@@ -10054,11 +10062,11 @@ const markPoint = (stockCfg.chan && chan.points.length)? {
       } },
     axisPointer:{link:[{xAxisIndex:[0,1,2]}]},   /* 只联动 K/量/MACD 三栏；筹码面板是 value 轴，不参与十字光标 */
     grid:[
-      {left:62,right:chipOn?196:44,top:32,height:'56%'},   /* 顶部图例已移除 → 上边距收窄，把这块空间还给主图 */
-      {left:62,right:chipOn?196:44,top:'70%',height:'12%'},
+      {left:_gLeft,right:_gRight,top:32,height:'56%'},   /* 顶部图例已移除 → 上边距收窄，把这块空间还给主图 */
+      {left:_gLeft,right:_gRight,top:'70%',height:'12%'},
       /* 底部 dataZoom 滑块已删，MACD 底边回到 98%，下方不再需要给它留位置 */
-      {left:62,right:chipOn?196:44,top:'85%',height:'13%'},
-      ...(chipOn?[{right:52,top:56,width:88,height:'56%'}]:[])
+      {left:_gLeft,right:_gRight,top:'85%',height:'13%'},
+      ...(chipOn?[{right:_chipRight,top:56,width:_chipW,height:'56%'}]:[])
     ],
     xAxis:[
       {type:'category',data:dates,boundaryGap:true,axisLine:{lineStyle:{color:'rgba(255,255,255,.3)'}},axisLabel:{color:'#a5abb4',fontSize:10},splitLine:{show:false},axisPointer:{label:{backgroundColor:'#31353b'}}},
