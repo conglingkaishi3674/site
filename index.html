@@ -1131,15 +1131,17 @@
    安卓用 display-mode:standalone，统一落到这个类上）。纯 CSS 的
    @media(display-mode:standalone) 在 iOS 不生效，所以这里用类而不是媒体查询。 */
 .pwa-mode .sidebar{
-  left:0; right:0; top:auto; bottom:0; width:auto;
+  position:fixed !important;      /* ⚠ 必须 !important：≤768px 媒体查询里是 static !important，不压住就还在顶部 */
+  left:0; right:0; top:auto; bottom:0; width:auto !important; height:auto !important;
   padding:0; border-left:none; border-top:1px solid var(--line);
   background:rgba(26,28,32,.96); backdrop-filter:blur(12px);
+  border-radius:0 !important;     /* 压掉窄屏的 16px 圆角（底部导航不该有圆角） */
   z-index:80;
   padding-bottom:env(safe-area-inset-bottom, 0);
 }
 .pwa-mode .sidebar .sb-top{display:none}
 .pwa-mode .sidebar .sb-toggle{display:none}
-.pwa-mode .sidebar .sb-nav{flex-direction:row; gap:0; align-items:stretch; padding:0}
+.pwa-mode .sidebar .sb-nav{flex-direction:row; flex-wrap:nowrap; gap:0; align-items:stretch; padding:0; width:100%}
 .pwa-mode .sidebar .sb-item{
   flex:1 1 0; min-width:0; width:auto; min-height:54px; padding:8px 2px;
   flex-direction:column; justify-content:center; gap:0; text-align:center;
@@ -1162,16 +1164,21 @@
 </head>
 <body>
 <script>
-/* PWA 环境检测：iOS 用 navigator.standalone，安卓用 display-mode:standalone。
-   另支持 URL 参数 ?app=1 强制触发（APK 的 WebView 加载时带上，用于 App 内显示底部导航）。
-   统一给 body 加 .pwa-mode 类，驱动底部导航 CSS。
-   放在 body 最前，避免渲染时先闪一下顶部导航再切底部。 */
+/* PWA 环境检测：统一给 body 加 .pwa-mode 类，驱动底部导航 CSS。
+   放在 body 最前，避免渲染时先闪一下顶部导航再切底部。
+   ⚠ iOS 的 display-mode 有坑（WebKit bug 264218）：manifest 写 standalone，
+     实际匹配的是 (display-mode: fullscreen)，不是 standalone —— 所以两个都要查。
+   ⚠ iOS 26 起「添加到主屏幕」默认以 web app 打开，但用户可关掉「Open as Web App」开关，
+     关掉后 navigator.standalone 返回 false —— 所以 standalone 不能当唯一依据，三个都试。 */
 (function () {
   try {
     var pwa = false;
-    if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) pwa = true;
+    var mq = function (q) { try { return window.matchMedia && window.matchMedia(q).matches; } catch (e) { return false; } };
+    if (mq('(display-mode: standalone)')) pwa = true;
+    if (mq('(display-mode: fullscreen)')) pwa = true;      /* iOS 实际匹配这个 */
+    if (mq('(display-mode: minimal-ui)')) pwa = true;      /* 老 iOS 兜底 */
     if (navigator.standalone === true) pwa = true;
-    if (/(\?|&)app=1(&|$)/.test(location.search)) pwa = true;
+    if (/(\?|&)app=1(&|$)/.test(location.search)) pwa = true;   /* APK WebView 强制 */
     if (pwa) document.body.className = (document.body.className ? document.body.className + ' ' : '') + 'pwa-mode';
   } catch (e) {}
 })();
