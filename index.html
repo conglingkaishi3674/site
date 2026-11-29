@@ -9991,12 +9991,13 @@ const markPoint = (stockCfg.chan && chan.points.length)? {
     const keepZ=(_zoom && _zoom.len===data.length);
   const zStart=keepZ?_zoom.s:defStart, zEnd=keepZ?_zoom.e:100;
   /* 窄屏（手机）下主图铺满：默认 right:196 是给筹码峰让位，手机 390px 宽里 196px 占了快一半，
-     主图被压得又窄又小。手机上把主图留白收紧、筹码峰收窄，让 K 线尽量铺满可用宽度。 */
+     主图被压得又窄又小。手机上把主图留白贴到 UI 框边、筹码峰收窄，让 K 线铺满可用宽度。
+     价格轴刻度已去小数（整数），所以 left 可以更窄。 */
   const _narrow = (typeof window !== 'undefined' && window.innerWidth <= 768);
-  const _gLeft = _narrow ? 46 : 62;
-  const _gRight = _narrow ? (chipOn ? 92 : 40) : (chipOn ? 196 : 44);
-  const _chipW = _narrow ? 54 : 88;
-  const _chipRight = _narrow ? 34 : 52;
+  const _gLeft = _narrow ? 36 : 62;
+  const _gRight = _narrow ? (chipOn ? 60 : 16) : (chipOn ? 196 : 44);
+  const _chipW = _narrow ? 46 : 88;
+  const _chipRight = _narrow ? 10 : 52;
   const option={
     backgroundColor:'transparent',
     animation:false,
@@ -10077,13 +10078,14 @@ const markPoint = (stockCfg.chan && chan.points.length)? {
       ...(chipOn?[{type:'value',gridIndex:3,show:false,min:0,max:chipXMax}]:[])
     ],
     yAxis:[
-      /* 主图纵轴：开筹码时锁定为可见区间 [yLo,yHi]，与筹码面板同轴 → 价格严格对齐 */
-      Object.assign({axisLine:{lineStyle:{color:'rgba(255,255,255,.3)'}},axisLabel:{color:'#a5abb4',fontSize:10,formatter:v=>px(v)},splitLine:{lineStyle:{color:'rgba(255,255,255,.08)'}}},
+      /* 主图纵轴：开筹码时锁定为可见区间 [yLo,yHi]，与筹码面板同轴 → 价格严格对齐。
+         刻度去小数：价格 ≥1 显示整数（省宽度），<1（基金）保留 2 位小数 */
+      Object.assign({axisLine:{lineStyle:{color:'rgba(255,255,255,.3)'}},axisLabel:{color:'#a5abb4',fontSize:10,formatter:v=>(Math.abs(v)>=1?Math.round(v):(+v).toFixed(2))},splitLine:{lineStyle:{color:'rgba(255,255,255,.08)'}}},
         chipOn? {min:yLo,max:yHi} : {scale:true}),
       {scale:true,gridIndex:1,axisLine:{lineStyle:{color:'rgba(255,255,255,.3)'}},axisLabel:{color:'#a5abb4',fontSize:9,formatter:v=> amtOk? money(v) : qty(v).replace('手','')},splitLine:{show:false}},
       {scale:true,gridIndex:2,axisLine:{lineStyle:{color:'rgba(255,255,255,.3)'}},axisLabel:{color:'#a5abb4',fontSize:9,formatter:v=>md(v)},splitLine:{show:false}},
       ...(chipOn?[{type:'value',gridIndex:3,min:yLo,max:yHi,
-        axisLabel:{show:true,position:'right',color:'#a5abb4',fontSize:9,formatter:v=>px(v),margin:4},
+        axisLabel:{show:true,position:'right',color:'#a5abb4',fontSize:9,formatter:v=>(Math.abs(v)>=1?Math.round(v):(+v).toFixed(2)),margin:4},
         axisTick:{show:false},axisLine:{show:true,lineStyle:{color:'rgba(255,255,255,.3)'}},splitLine:{show:false}}]:[])
     ],
     /* 缩放只靠图表内的滚轮 / 拖拽（inside），不再放底部滑块：
