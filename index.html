@@ -11706,6 +11706,30 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   dlg.id='dataHealth';dlg.setAttribute('aria-label','数据健康中心');
   dlg.innerHTML='<style>#dataHealthBtn{margin-left:8px;color:#147c79;background:#e5f6f2;border:0;border-radius:5px;padding:4px 9px;cursor:pointer}#dataHealth{box-sizing:border-box;width:min(94vw,560px);max-height:85vh;overflow:auto;background:#fafcfd;color:#173447;border:0;border-radius:16px;padding:24px;font:14px/1.6 system-ui}#dataHealth::backdrop{background:#10273b88}#dataHealth h2{margin:0}#dataHealth small{color:#546779}#dataHealth button{border:0;background:#165d63;color:white;padding:8px 15px;border-radius:6px;cursor:pointer}#dataHealth .row{border-top:1px solid #dae4e9;display:grid;grid-template-columns:7em 1fr;gap:10px;padding:10px 0;overflow-wrap:anywhere}#dataHealth .warn{color:#973c13}#dataHealth .ok{color:#076757}</style><form method="dialog" style="float:right"><button>关闭</button></form><h2>数据健康中心</h2><small>页面快照与当前模块分开核对</small><p></p><section></section><footer><button type="button">重新检查</button> <small>只读检查当前页面，未打开的模块可能没有时间。</small></footer>';
   document.body.appendChild(dlg);
+  function flow(){
+    const state=status?.textContent||'';
+    if(/历史回看/.test(state))return ['历史回看，暂停实时检查',''];
+    if(/抓取失败|上游暂不可用|分钟前数据/.test(state))return ['取数失败或正在使用旧数据','warn'];
+    const cn=new Date(Date.now()+8*3600000);
+    const minute=cn.getUTCHours()*60+cn.getUTCMinutes();
+    const date=new Date(cn.getUTCFullYear(),cn.getUTCMonth(),cn.getUTCDate(),12);
+    const open=typeof isTradingDay==='function'?isTradingDay(date):state.includes('盘中实时');
+    if(!open||minute<570||minute>900||(minute>690&&minute<780))return ['休市时段，暂停分钟检查',''];
+    if(minute<575||(minute>=780&&minute<785))return ['开盘前 5 分钟，等待分时更新',''];
+    const time=document.getElementById('lastt')?.textContent?.trim()||'';
+    const m=time.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?::\d\d)?$/);
+    if(!m)return ['暂未取得板块分时时间','warn'];
+    const t=+m[1]*60 + +m[2];
+    if(t>minute+1||t<570||(t>690&&t<780))return ['分时时间异常，请核对时钟与数据源','warn'];
+    const lag=minute-t-(minute>=780&&t<=690?90:0);
+    return ['首条板块曲线截至 '+time+(lag>=5?'，落后 '+lag+' 个交易分钟':'，仅核对时分'),lag>=5?'warn':''];
+  }
+  function tick(){
+    const [message,level]=flow();
+    trigger.textContent=level?'⚠ 数据健康':'数据健康';
+    trigger.title=message;
+    if(dlg.open)refresh();
+  }
   function refresh(){
     const list=dlg.querySelector('section');list.replaceChildren();
     function row(k,v,cls=''){
@@ -11718,6 +11742,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const asof=market.match(/20\d\d-\d\d-\d\d/)?.[0];
     dlg.querySelector('p').textContent='构建快照 '+fmt(target)+' · 检查于 '+new Date().toLocaleTimeString('zh-CN');
     row('市场状态',market||'未取得');
+    row('板块分时',...flow());
     for(const [id,title] of Object.entries({p1:'左侧博弈',p2:'右侧趋势',p3:'回踩确认'})){
       const x=window.PICK_SNAPSHOT?.[id];
       if(!x || x.asof!==target || !Array.isArray(x.items)){row(title,'内置快照异常','warn');continue}
@@ -11730,6 +11755,8 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     }
     row('时间口径','刷新时间只代表页面请求。日期一致也可能同时落后，须对照交易日历。');
   }
+  tick();
+  if(typeof window.setInterval==='function')window.setInterval(tick,30000);
   trigger.onclick=()=>{refresh();dlg.showModal()};
   dlg.querySelector('footer button').onclick=refresh;
 })("20261225");</script></body>
