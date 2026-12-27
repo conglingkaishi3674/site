@@ -5322,10 +5322,18 @@ async function chanceQuotes(codes){
 
    ⚠ chanceVerifyOne 的复核用的是同一条规则（按位置取「最后一根非今天」），
      两边必须一致 —— 否则「判定用的昨日」与「复核用的昨日」差一天，复核必全灭。 */
-function chanceToday(){ const d=new Date();
+function chanceNowCN(){
+  const d=new Date(Date.now()+8*3600000);
+  return new Date(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),d.getUTCMinutes(),d.getUTCSeconds());
+}
+function chanceToday(){ const d=chanceNowCN();
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 /* 今天是不是交易日 —— 今日机会里所有「基准日」判定都过这一道 */
-function chanceIsTradingToday(){ try{ return isTradingDay(new Date()); }catch(e){ return true; } }
+function chanceIsTradingToday(){
+  const now=chanceNowCN();
+  if(now.getHours()*60+now.getMinutes()<555)return false;
+  try{return isTradingDay(now)}catch(e){return now.getDay()>0&&now.getDay()<6}
+}
 /* 基准交易日 = 这份行情**应该属于哪一天**。
    交易日 → 今天；**非交易日（周末 / 长假）→ 日线表里最新那根**（它天然就是最近交易日）。
    为什么要它：非交易日/收盘后也要能扫，而不是甩一句「今天还没有行情」。
@@ -5341,7 +5349,7 @@ function chanceBaseDayOf(days){
      用户 2026-11-12 凌晨 01:32 踩到：11-12 是交易日，但行情是 11-11 收盘的。
      修法：交易日但当前还没到集合竞价（9:15），就回退到日线表最新那根（= 最近收盘日）。
      9:15 之后（盘前竞价起）今天的行情开始产生，才用「今天」。 */
-  const now=new Date();
+  const now=chanceNowCN();
   const mins=now.getHours()*60+now.getMinutes();
   const dayStarted = mins>=555;            /* 9:15 起，今天的行情开始产生 */
   const isTD = chanceIsTradingToday();
@@ -5361,7 +5369,8 @@ async function chancePrep(list,onProg){
   const isTD=chanceIsTradingToday();
   /* 跨日整批作废：日线一天只更新一次，「昨日」在同一个日历日内不会变
      （盘中那根今天的 K 线不管有没有发出来，都会被下面剔掉，所以不影响结果）。 */
-  if(CHANCE.calDay!==today){ CHANCE.prev={}; CHANCE.calDay=today; }
+  const session=today+(isTD?'-open':'-closed')+'-'+CHANCE.pool;
+  if(CHANCE.calDay!==session){CHANCE.prev={};CHANCE.calDay=session}
   const need=list.filter(x=>!CHANCE.prev[x.code]);
   if(!need.length) return;
   let done=0;
@@ -5377,7 +5386,7 @@ async function chancePrep(list,onProg){
              那天数据里最后一根就是「最近交易日」，它扮演「今日」的角色，同样要剔掉；
              否则「昨日」会取成最近交易日自己，与「今日」撞成同一天。
              （2026-10-10 用户要求：周末/收盘后也要能扫，就在这里对齐。） */
-          const allBars=(r&&r.data)||[];
+          const allBars=((r&&r.data)||[]).filter(k=>isTD||String(k.t).replace(/-/g,'')<today);
           const d=isTD ? allBars.filter(k=>String(k.t).replace(/-/g,'')!==today)
                        : allBars.slice(0,allBars.length-1);
           if(d.length>=2){
@@ -5385,7 +5394,12 @@ async function chancePrep(list,onProg){
             const yh=+y.h, yl=+y.l, pl=+p.l;
             /* 数值有效性先验一遍（盘前某些源会给 "-"，+'-' = NaN，会一路污染判定） */
             if(isFinite(yh)&&isFinite(yl)&&isFinite(pl))
-              CHANCE.prev[x.code]={d:String(y.t).replace(/-/g,''), yh:yh, yl:yl, pl:pl, yc:+y.c};
+              {
+                const close=isTD?null:allBars[allBars.length-1];
+                CHANCE.prev[x.code]={d:String(y.t).replace(/-/g,''),yh,yl,pl,yc:+y.c,
+                  base:close?String(close.t).replace(/-/g,''):today,
+                  quote:close?{hi:+close.h,lo:+close.l,price:+close.c,chg:(+close.c/+y.c-1)*100}:null};
+              }
           }
         }
       }catch(e){}
@@ -5488,11 +5502,13 @@ async function chanceVerifyOne(code,preBars){
        · 自选股 / 选股器：粗筛按「最后一根非今天」取 → 这里用同一条位置规则。
      容错：显式日期在序列里找不到（长期停牌，这根没成交）→ 退回位置规则。 */
   let yi=-1;
-  const ld=String(CHANCE.lastDay||'').replace(/-/g,'');
+  const ownDay=['watch','pick','both'].includes(CHANCE.pool)&&CHANCE.prev[code]?.d;
+  const ld=String(ownDay||CHANCE.lastDay||'').replace(/-/g,'');
   if(ld) yi=bars.findIndex(k=>String(k.t).replace(/-/g,'')===ld);
   /* 位置兜底。非交易日：序列最后一根是「最近交易日」（扮演「今日」）⇒ 昨日 = 倒数第二根；
      交易日：最后一根是今天 ⇒ 昨日 = 倒数第二根，否则最后一根即昨日。
      ⚠ 必须与粗筛 chancePrep 认的是同一根 —— 差一根，复核必然全灭。 */
+  if(ownDay&&yi<1)return false;
   if(yi<1) yi = (!isTD || lastT===today) ? bars.length-2 : bars.length-1;
   if(yi<1) return false;
   let ch=null; try{ ch=calcChan(bars,null); }catch(e){ return false; }
@@ -5776,6 +5792,7 @@ async function chanceScan(){
        先取选股器命中票的历史日线，按最新一根共同日期定义「昨日」，
        再看今天（或下一交易日）有没有顶破它。 */
     if(CHANCE.pool==='last1'){
+      CHANCE.calDay='';
       const list=await chancePoolList(hint);
       if(!list.length){ box.innerHTML='<div class="empty">这个范围里还没有标的 —— 换个范围，或先去选股器加载一次结果</div>';
         if(hint) hint.textContent='范围为空'; CHANCE.busy=false; return; }
@@ -5843,13 +5860,22 @@ async function chanceScan(){
     }
     if(hint) hint.textContent='准备历史数据 '+list.length+' 只…';
     await chancePrep(list,function(d,n){ if(hint) hint.textContent='准备历史数据 '+d+'/'+n+' …'; });
-    if(hint) hint.textContent='取盘中行情…';
-    const qs=await chanceQuotes(list.map(x=>x.code));
+    const live=chanceIsTradingToday();
+    const prepared=list.map(x=>CHANCE.prev[x.code]).filter(p=>p&&p.base);
+    if(!prepared.length||prepared.some(p=>live===!!p.quote))throw Error('历史数据不足或时段变化，请重新扫描');
+    const base=prepared.map(p=>p.base).sort().pop();
+    CHANCE.baseDay=base;
+    if(hint)hint.textContent=live?'取盘中行情…':'读取最近收盘日线…';
+    const qs=live?await chanceQuotes(list.map(x=>x.code)):{};
+    let used=0;
     const raw=[];
     for(const x of list){
-      const q=qs[x.code], p=CHANCE.prev[x.code];
+      const p=CHANCE.prev[x.code],q=live?qs[x.code]:p?.quote;
+      if(!p||p.base!==base||!q||!(+q.hi>0&&+q.lo>0&&+q.price>0))continue;
+      used++;
       if(chanceJudge(q,p)) raw.push({code:x.code,name:q.name||x.name,price:q.price,chg:q.chg,brk:p.yh,low:p.yl});
     }
+    if(!used)throw Error('暂未取得有效行情，请稍后重试');
     /* 复核：几何条件只是必要条件，最终以「图上真的有买点标签」为准 */
     let hit=raw;
     if(raw.length){
@@ -5867,13 +5893,13 @@ async function chanceScan(){
        写出来才能一眼确认取的是不是上一个交易日（例：09-28 当天应显示 09-24，
        因为 09-25 中秋休市、09-26/27 是周末）。 */
     let pd='';
-    for(const x of list){ const q=CHANCE.prev[x.code]; if(q&&q.d){ pd=q.d; break; } }
+    for(const x of list){ const q=CHANCE.prev[x.code]; if(q&&q.d&&q.base===base){ pd=q.d; break; } }
     const pdTxt=pd? (pd.slice(4,6)+'/'+pd.slice(6,8)) : '—';
     if(!hit.length) box.innerHTML='<div class="empty">昨日 '+pdTxt+' 这一轮没有命中 —— 5 分钟后自动再扫</div>';
     else chanceRender(hit);
     const t=new Date(), hhmm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
     if(tm) tm.textContent=chanceStamp(hit.length,hhmm);
-    if(hint) hint.textContent='昨日 '+pdTxt+' · 共扫 '+list.length+' 只 → 粗筛 '+raw.length+' 只 → 图上确认 '+hit.length+' 只 · 每 5 分钟自动再扫';
+    if(hint) hint.textContent='昨日 '+pdTxt+' · 有效 '+used+'/'+list.length+' 只 → 粗筛 '+raw.length+' 只 → 图上确认 '+hit.length+' 只 · 每 5 分钟自动再扫';
   }catch(e){ if(hint) hint.textContent='扫描失败：'+((e&&e.message)||'网络不通'); }
   CHANCE.busy=false;
 }
