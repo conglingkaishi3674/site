@@ -3499,40 +3499,77 @@ function afterLayoutChange(){
      opt.since/wait: 走长轮询 —— 带上已知最新时间，服务端没新消息就挂住最多 wait 秒，
      有消息立刻返回。这样既实时又不空转：空闲时每人每 wait 秒 1 次请求。
      返回下一次的等待毫秒数（0=立刻再挂，>0=出错退避）。 */
-  async function load(kind,scroll,opt){
-    opt=opt||{};
-    const c=CFG[kind]; const box=$(c.box); if(!box) return 0;
-    const isToday=(curDay===todayStr());
-    const since=(opt.since? (state[kind].at||0) : 0);
-    const wait=(opt.wait&&isToday)? 20 : 0;
+  // CHAT_READ_BEGIN
+  const reads=new Map();
+  let followToday=true, pollEpoch=0, _pollTimer=null;
+  function cancelRead(kind){
+    const prev=reads.get(kind);
+    if(prev){reads.delete(kind);prev.abort()}
+  }
+  function changeDay(day){
+    curDay=day;
+    for(const k of ['chat','cmt']){
+      cancelRead(k);
+      state[k].at=0;state[k].n=null;
+      const box=$(CFG[k].box);
+      if(box)box.textContent='正在读取…';
+    }
+    const d=$('railDate');if(d)d.value=day;
+  }
+  async function load(kind,scroll,opt={}){
+    const box=$(CFG[kind].box);
+    if(!box)return 15000;
+    if(opt.wait&&reads.has(kind))return 1500;
+    cancelRead(kind);
+    const day=curDay;
+    const since=opt.since?state[kind].at:0;
+    const wait=opt.wait&&day===todayStr()&&since>0?20:0;
+    const ctl=new AbortController();reads.set(kind,ctl);
+    const timer=setTimeout(()=>ctl.abort(),wait?30000:10000);
+    const active=()=>reads.get(kind)===ctl&&curDay===day;
     try{
-      const r=await fetch(API+"/v1/msg?kind="+kind+"&day="+curDay+"&since="+since+"&wait="+wait,{cache:"no-store"});
+      const r=await fetch(API+"/v1/msg?kind="+kind+"&day="+encodeURIComponent(day)+"&since="+since+"&wait="+wait,{cache:"no-store",signal:ctl.signal});
       const j=await r.json();
-      if(!j||!j.ok) throw new Error((j&&j.error)||"取不到");
+      if(!active())return 1500;
+      if(!r.ok||!j?.ok||j.day&&j.day!==day)throw Error('消息暂不可用');
       if(j.unchanged){
-        /* 没新消息（服务端已挂满 wait 秒）。条数变了说明有人被管理员删掉 → 清掉 since 立刻重拉全量 */
-        if(j.n!=null&&state[kind].n!=null&&j.n!==state[kind].n){ state[kind].at=0; }
-        return 0;
+        if(j.n!=null&&state[kind].n!=null&&j.n!==state[kind].n)state[kind].at=0;
+        return 1000;
       }
-      const list=j.list||[];
+      if(!Array.isArray(j.list))throw Error('消息数据不完整');
+      const list=j.list;
       state[kind].n=list.length;
-      if(list.length) state[kind].at=list[list.length-1].at||state[kind].at;
-      const nearBottom = box.scrollHeight-box.scrollTop-box.clientHeight < 60;
+      state[kind].at=list.length?Number(list[list.length-1].at)||0:0;
+      const near=box.scrollHeight-box.scrollTop-box.clientHeight<60;
       render(kind,list);
-      if(scroll==="top") box.scrollTop=0;
-      else if(scroll==="bottom"||nearBottom) box.scrollTop=box.scrollHeight;
-      return 0;
+      if(scroll==='top')box.scrollTop=0;
+      else if(scroll==='bottom'||near)box.scrollTop=box.scrollHeight;
+      return state[kind].at?1000:15000;
     }catch(e){
-      /* 断网 / 跨域失败时不要把已有消息冲成错误页 —— 列表还在就让它在，
-         只在最下面挂一句人话提示（自动轮询会重试）。
-         fetch 失败抛的是 TypeError: NetworkError when attempting to fetch resource，
-         e.message 是英文，直接显示出去只会让人一头雾水。 */
-      const hasMsg=box.querySelector(".msg, .cmt");
-      const tip='<div class="rail-empty">暂时连不上消息服务器，正在重试…</div>';
-      if(!hasMsg) box.innerHTML=tip;
-      return 15000;   /* 出错退避，别原地打转把接口打毛 */
+      if(active()&&!box.querySelector('.msg, .cmt'))
+        box.textContent=followToday?'消息暂不可用，稍后自动重试':'历史消息暂不可用，请重新选择日期';
+      return 15000;
+    }finally{
+      clearTimeout(timer);
+      if(active())reads.delete(kind);
     }
   }
+  function stopPoll(){
+    pollEpoch++;clearTimeout(_pollTimer);
+  }
+  async function pollOnce(epoch){
+    if(epoch!==pollEpoch||document.hidden||!followToday)return;
+    if(curDay!==todayStr())changeDay(todayStr());
+    const delay=await load(curKind,null,{since:true,wait:true});
+    if(epoch===pollEpoch&&!document.hidden&&followToday)
+      _pollTimer=setTimeout(()=>pollOnce(epoch),Math.max(1000,delay));
+  }
+  function pollStart(delay=1200){
+    stopPoll();
+    const epoch=pollEpoch;
+    if(!document.hidden&&followToday)_pollTimer=setTimeout(()=>pollOnce(epoch),delay);
+  }
+  // CHAT_READ_END
   /* 发送按钮状态：空输入=暗且不可点，有字=亮蓝（2026-09-20 要求）。
      busy 让「请求在飞」期间也保持禁用，避免连点发出两条。 */
   const busy={chat:false,cmt:false};
@@ -3582,7 +3619,9 @@ function afterLayoutChange(){
         body:JSON.stringify({kind,nick,content:txt,uid,key:okey})});
       const j=await r.json();
       if(!j||!j.ok) throw new Error((j&&j.error)||"发送失败");
-      state[kind].last=Date.now(); curDay=todayStr();
+      state[kind].last=Date.now(); followToday=true;
+      if(curDay!==todayStr())changeDay(todayStr());
+      pollStart(1500);
       const d=$("railDate"); if(d) d.value=curDay;
       await load(kind,"bottom");
     }catch(e){
@@ -3621,27 +3660,27 @@ function afterLayoutChange(){
         /* Chrome 上把原生日历下拉也直接弹开（showPicker 需要用户手势，点击本身就是）；
            内核旧不支持时静默跳过 —— 那种环境点输入框也能弹 */
         try{ if(dsel.showPicker) dsel.showPicker(); }catch(e){ } } };
-    dsel.onchange=()=>{ curDay=dsel.value||todayStr(); load("chat","top"); load("cmt","top"); };
+    dsel.onchange=()=>{
+      const day=dsel.value||todayStr();
+      followToday=day===todayStr();
+      changeDay(day);load("chat","top");load("cmt","top");pollStart(15000);
+    };
   }
   /* 取消息用长轮询而不是固定间隔轮询：服务端没新消息就挂住最多 20 秒，有新消息立刻返回。
      好处是两头的浪费都省掉 —— 没人说话时不产生频繁请求，有人说话时 1.5 秒内就到，
      比「30 秒固定轮询」既更快又更省。（固定 2 秒轮询是最差方案：没人说话也在空转，人一多就雪崩。）
      页面切到后台时彻底不请求，切回来立刻补一次。 */
   const seg=document.getElementById("railSeg");
-  if(seg) seg.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{ curKind=b.dataset.r; load(curKind,"bottom"); }));
+  if(seg) seg.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{ cancelRead(curKind);curKind=b.dataset.r;load(curKind,"bottom");pollStart(15000); }));
   /* 进入页面就停在最新消息（以前停在最早，每次都要自己往下滚） */
   load("chat","bottom"); load("cmt","bottom");
-  let _pollTimer=null;
-  async function pollOnce(){
-    if(document.hidden) return;                 /* 后台不请求，靠 visibilitychange 唤回 */
-    const back=await load(curKind,null,{since:true,wait:true});
-    _pollTimer=setTimeout(pollOnce,Math.max(0,back||0));
-  }
-  function pollStart(){ clearTimeout(_pollTimer); _pollTimer=setTimeout(pollOnce,1200); }
   document.addEventListener("visibilitychange",()=>{
-    if(document.hidden) clearTimeout(_pollTimer); else pollStart();
+    if(document.hidden){
+      stopPoll();
+      if(followToday){cancelRead("chat");cancelRead("cmt")}
+    }else pollStart();
   });
-  pollStart();
+  pollStart(15000);
 })();
 
 /* 状态栏最右：今天几号星期几（跨天自动翻页，每分钟对一次表） */
