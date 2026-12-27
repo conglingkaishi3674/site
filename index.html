@@ -6431,6 +6431,51 @@ async function dbLoad(dir){
      · 资金分档是**全市场**口径，**不是北向的** —— 北向没有「大单流入流出」这种数据；
      · 北向/南向给的是**成交额**（买+卖），不是净买入，别当方向读。 */
 let _mktInst1=null, _mktInst2=null;
+/* DB_READ_START */
+async function dbReadSnapshot(url,kind,gen,target=''){
+  for(let pass=0;pass<2;pass++){
+    if(gen!==DB.gen)return null;
+    const ctl=new AbortController();
+    const timer=setTimeout(()=>ctl.abort(),11000);
+    let status=0;
+    try{
+      const r=await fetch(url,{cache:'no-store',signal:ctl.signal});
+      status=r.status;
+      if(!r.ok)throw Error('HTTP '+status);
+      const j=await r.json();
+      if(gen!==DB.gen)return null;
+      const date=String((j&&(kind==='mkt'?j.last:j.day))||'').replace(/-/g,'');
+      const rows=j&&j[kind==='etf'?'items':kind==='national'?'groups':'turnover'];
+      if(!j||j.ok===false||!/^\d{8}$/.test(date)||!Array.isArray(rows)||!rows.length)
+        throw Error('数据暂不完整');
+      if(target&&date!==String(target).replace(/-/g,''))throw Error('日期不匹配');
+      return j;
+    }catch(e){
+      if(gen!==DB.gen)return null;
+      if(status===404&&target)throw Error('未找到 '+target+' 的存档');
+      if(status>=400&&status<500&&status!==408)throw Error('请求未成功（HTTP '+status+'），请稍后刷新');
+      if(pass)throw Error('数据暂不可用，已重试一次，请稍后刷新');
+    }finally{clearTimeout(timer)}
+    const hint=document.getElementById('dbHint');
+    if(hint)hint.textContent='首次读取未成功，正在重试…';
+    await new Promise(done=>setTimeout(done,700));
+  }
+}
+function dbShowLast(kind,hint,target){
+  if(target)return false;
+  try{
+    const cached=dbCacheGet(kind);
+    const day=cached&&(kind==='mkt'?cached.last:cached.day);
+    if(!day)return false;
+    dbSetFromCache(kind,cached);
+    DB.date=day;
+    const dateEl=document.getElementById('dbDate');
+    if(kind!=='mkt'&&dateEl)dateEl.value=dbPretty(String(day).replace(/-/g,''));
+    if(hint)hint.textContent='⚠ 刷新失败，当前显示缓存 · '+day+'（非实时）';
+    return true;
+  }catch(e){return false}
+}
+/* DB_READ_END */
 async function dbLoadMkt(gen){
   if(gen==null) gen=DB.gen;   /* 兜底：漏传代次的调用点按「当前代次」处理，而不是当成过期丢掉 */
   const box=document.getElementById('dbBody'), hint=document.getElementById('dbHint');
@@ -6438,15 +6483,14 @@ async function dbLoadMkt(gen){
   if(box) box.innerHTML='<div class="empty">加载中…（近一年成交额 + 当日快照，首次约几秒）</div>';
   try{
     const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
-    const r=await fetch(base+'/v1/mkt/overview',{cache:'no-store'});
-    const j=await r.json();
-    if(gen!==DB.gen) return;                 /* 期间切了页签 → 丢弃结果，不渲染 */
-    if(!j||!j.ok) throw new Error((j&&j.error)||('HTTP '+r.status));
+    const j=await dbReadSnapshot(base+'/v1/mkt/overview','mkt',gen);
+    if(gen!==DB.gen||!j)return;
     DB.date=j.last; DB.last=j; dbCacheSet(DB.tab,j);
     mktRender(j);
     if(hint) hint.textContent='已加载 大盘数据 · '+dbPretty(j.last)+' · 近一年 '+(j.turnover||[]).length+' 个交易日（Tushare 盘后口径）';
   }catch(e){
     if(gen!==DB.gen) return;
+    if(dbShowLast('mkt',hint,''))return;
     if(box) box.innerHTML='<div class="empty">❌ '+ces(String((e&&e.message)||e))+'</div>';
     if(hint) hint.textContent='加载失败';
   }
@@ -6657,6 +6701,7 @@ async function dbLoadNational(gen, dir){
   if(dir){
     /* 按「有存档的日期列表」跳，跳过缺档日；'' = 到头了 */
     target=await dbStep(dir);
+    if(gen!==DB.gen)return;
     if(!target){
       if(hint) hint.textContent=(dir<0?'已经是最早的存档日':'已经是最新的存档日');
       if(gen===DB.gen) DB.busy=false;
@@ -6667,16 +6712,15 @@ async function dbLoadNational(gen, dir){
   if(box) box.innerHTML='<div class="empty">加载中…（读盘后快照）</div>';
   try{
     const q=(target?'?date='+encodeURIComponent(target)+'&':'?')+'t='+Date.now();
-    const r=await fetchT(snapBase()+'/v1/choice/snapshot/national'+q,12000);
-    const j=await r.json();
-    if(gen!==DB.gen) return;                 /* 期间切了页签 → 丢弃结果 */
-    if(!j||!j.groups||!j.groups.length) throw new Error('这一天没有存档（'+(target||'最新')+'）');
+    const j=await dbReadSnapshot(snapBase()+'/v1/choice/snapshot/national'+q,'national',gen,target);
+    if(gen!==DB.gen||!j)return;
     DB.last=j; DB.date=j.day; dbCacheSet(DB.tab,j); nationalRender(j);
     const el=document.getElementById('dbDate');
     if(el) el.value=dbPretty(String(j.day).replace(/-/g,''));
     if(hint) hint.textContent='已加载 国家队动向 · '+j.day+'（对比 '+j.prev+'）· 交易所份额口径';
   }catch(e){
     if(gen!==DB.gen) return;
+    if(dbShowLast('national',hint,target))return;
     if(box) box.innerHTML='<div class="empty">❌ '+ces(String((e&&e.message)||e))+'</div>';
     if(hint) hint.textContent='加载失败';
   }
@@ -6692,6 +6736,7 @@ async function dbLoadEtf(gen, dir){
   if(dir){
     /* 按「有存档的日期列表」跳，跳过缺档日；'' = 到头了 */
     target=await dbStep(dir);
+    if(gen!==DB.gen)return;
     if(!target){
       if(hint) hint.textContent=(dir<0?'已经是最早的存档日':'已经是最新的存档日');
       if(gen===DB.gen) DB.busy=false;
@@ -6702,16 +6747,15 @@ async function dbLoadEtf(gen, dir){
   if(box) box.innerHTML='<div class="empty">加载中…（读盘后快照）</div>';
   try{
     const q=(target?'?date='+encodeURIComponent(target)+'&':'?')+'t='+Date.now();
-    const r=await fetchT(snapBase()+'/v1/choice/snapshot/etf'+q,12000);
-    const j=await r.json();
-    if(gen!==DB.gen) return;
-    if(!j||!j.items||!j.items.length) throw new Error('这一天没有存档（'+(target||'最新')+'）');
+    const j=await dbReadSnapshot(snapBase()+'/v1/choice/snapshot/etf'+q,'etf',gen,target);
+    if(gen!==DB.gen||!j)return;
     DB.last=j; DB.date=j.day; dbCacheSet(DB.tab,j); etfRender(j);
     const el=document.getElementById('dbDate');
     if(el) el.value=dbPretty(String(j.day).replace(/-/g,''));
     if(hint) hint.textContent='已加载 ETF 申赎 · '+j.day+'（对比 '+j.prev+'）· '+j.items.length+' 个行业 · 交易所份额口径';
   }catch(e){
     if(gen!==DB.gen) return;
+    if(dbShowLast('etf',hint,target))return;
     if(box) box.innerHTML='<div class="empty">❌ '+ces(String((e&&e.message)||e))+'</div>';
     if(hint) hint.textContent='加载失败';
   }
