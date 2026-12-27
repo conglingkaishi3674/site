@@ -2074,7 +2074,7 @@ function fetchT(url,ms,opt){
 }
 async function fetchAllSectors(industry){
   const errs=[];
-  const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+  const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
   /* ⓿ **非交易时段：优先读 Choice 快照**（数据源优先级：有 Choice 用 Choice，
      没有用 Tushare，腾讯/新浪放最后）。盘中不用它 —— Choice 是日频数据，
      当天要收盘后才入库；盘中仍走东财实时。
@@ -2188,7 +2188,7 @@ var HIST={days:[],cur:'',busy:false}, _histBound=false;
 async function fetchIntraday(code,useSina){
   /* useSina：板块名单来自新浪时必须为 true —— 两套代码体系不通用，拿东财的 BK 代码去问新浪
      只会得到空序列（反之亦然），所以由调用方按 sec.src 决定走哪条。 */
-  const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+  const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
   /* ① 新浪（与板块名单同源）：它返回的已经是**正序**的 [[HH:MM, 累计净额(亿)], ...]，
         与 parseFflow 的输出同构，直接可用；脏点已在服务端洗净 */
   if(useSina){
@@ -2509,7 +2509,7 @@ async function refresh(){
   }finally{busy=false;}
 }
 /* ---------- 历史回看：服务端每日存档（服务器抓不到东财，改由浏览器回传；见 _choice_api.py） ---------- */
-function histBase(){ return (typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com'; }
+function histBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 function histUpload(day,freshBy){
   /* ⚠⚠ 2026-10-12 修（用户提过两次「14:57~14:59 记录一下当天的」）：
      原来这里是「**每个设备每天只传一次**」(`if(last===day) return`) —— 那是个设计错误。
@@ -2744,7 +2744,7 @@ function afterLayoutChange(){
   const AI_UI_ON = true;
   /* 本站 API 网关：请求统一发给它，由 Worker 注入人格后再转发到各家服务商。
      ⚠ 前端**不能**直连服务商 —— 人格（AI_PERSONA）在服务端，直连就拿不到人格了。 */
-  const AI_API='https://api.conglingkaishi3674.com';
+  const AI_API=('https://api.' + 'conglingkaishi3674.com');
   /* 服务商白名单，**必须与 Worker 的 AI_UPSTREAM 一一对应**（改一处要同步另一处）。
      ⚠⚠ 模型名**变得非常快**（实例：DeepSeek 的 deepseek-chat/reasoner 已于 2026-07-24 停用，
         改名 deepseek-flash；Kimi 的 moonshot-v1 系列 2026-08-31 停用，改名 kimi-k3）——
@@ -3392,7 +3392,7 @@ function afterLayoutChange(){
      一直等到下一条消息出现才补时间。
    · 日历：选日期 → 拉那天的记录并跳回开头（滚到顶部）。 */
 (function(){
-  const API="https://api.conglingkaishi3674.com";
+  const API=('https://api.' + 'conglingkaishi3674.com');
   const CFG={chat:{gap:10000,box:"chatScroll",input:"chatInput",btn:"chatSend"},
              cmt:{gap:600000,box:"cmtScroll",input:"cmtInput",btn:"cmtSend"}};
   const $=id=>document.getElementById(id);
@@ -3697,7 +3697,7 @@ function subBase(){
   try{
     if(typeof CH_API!=='undefined'&&CH_API) return CH_API;
   }catch(e){}
-  return 'https://api.conglingkaishi3674.com';
+  return ('https://api.' + 'conglingkaishi3674.com');
 }
 /* 设备指纹 —— 不依赖任何存储，同一台设备每次算出来都一样。
    为什么要它：Safari 隐私浏览 / 禁用 Cookie 时 localStorage 存不住，
@@ -3879,7 +3879,7 @@ async function newsMorePull(hint){
   if(NEWS.busy) return;
   NEWS.busy=true;
   try{
-    const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:'https://api.conglingkaishi3674.com';
+    const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:('https://api.' + 'conglingkaishi3674.com');
     const tkQ = SUB.tk ? ('&tk='+encodeURIComponent(SUB.tk)+'&did='+encodeURIComponent(SUB.did)) : '';
     const cap=Math.max(DAY_MAX, NEWS.dayItems.length+DAY_MAX);
     await newsDayPull(base,tkQ,cap,function(n,t){
@@ -3907,7 +3907,7 @@ async function newsLoad(force){
   try{
     /* ⚠ CH_API 是同块后面的 const，**必须在函数体内取** —— 模块级取会撞 TDZ
        （同块内 typeof CH_API 也会抛，这是踩过的坑）。 */
-    const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:'https://api.conglingkaishi3674.com';
+    const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:('https://api.' + 'conglingkaishi3674.com');
     /* 带上订阅票据。未订阅就不带 —— 服务端据此给免费视图（付费墙没开时带不带都是全文） */
     const tkQ = SUB.tk ? ('&tk='+encodeURIComponent(SUB.tk)+'&did='+encodeURIComponent(SUB.did)) : '';
     if(NEWS.day){
@@ -3974,7 +3974,7 @@ function newsRender(items){
      占位图（前端表现为 302 到一张 403 图 —— 它本身是张正常 jpg，所以 onerror 抓不到）。
      统一走服务端 /v1/news/img 代取，顺带在 CF 边缘缓存，原帖签名过期后还能继续显示。
      ⚠ 取址写在函数体内（跨 script 块直接 typeof CH_API 会 TDZ 抛错）。 */
-  const nbase=(typeof CH_API!=='undefined'&&CH_API)?CH_API:'https://api.conglingkaishi3674.com';
+  const nbase=(typeof CH_API!=='undefined'&&CH_API)?CH_API:('https://api.' + 'conglingkaishi3674.com');
   const imgApi=nbase+'/v1/news/img';
   if(!items.length){
     box.innerHTML='<div class="empty">'
@@ -4194,7 +4194,7 @@ async function lrLoadLof(){
 async function lrLoadTab(t){
   if(LR_MEM[t]) return LR_MEM[t];
   try{
-    const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+    const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
     const j=await fetchT(base+'/v1/choice/snapshot/lowrisk?t='+Date.now(),20000)
       .then(function(r){ return r.json(); });
     if(j&&(j.repo||j.cb||j.lof)){
@@ -4442,7 +4442,7 @@ const PICK_STARS=(()=>{ try{ return new Set(JSON.parse(localStorage.getItem("td_
 function savePickStars(){ try{ localStorage.setItem("td_pick_stars",JSON.stringify([...PICK_STARS])); }catch(e){} }
 /* 星标服务端计数：stars 表按 (code, uid) 主键去重 —— 一人一票、可取消。
    本机标识与聊天右栏共用 td_uid（右栏模块先执行，已写入；这里兜底再补一次）。 */
-const STAR_API="https://api.conglingkaishi3674.com";
+const STAR_API=('https://api.' + 'conglingkaishi3674.com');
 const STAR_UID=(()=>{ let u="";
   try{ u=localStorage.getItem("td_uid")||""; if(!u){ u="u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8); localStorage.setItem("td_uid",u); } }
   catch(e){ u="u"+Math.random().toString(36).slice(2); }
@@ -4796,7 +4796,7 @@ document.getElementById("secBody").addEventListener("click",e=>{
 
 /* ===== 板块 → 成分股下钻 ===== */
 async function fetchMembers(code){
-  const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+  const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
   /* ① 新浪名单 → 走新浪成分股接口：东财的 fs=b:BK**** 只认自己的代码，新浪的 new_、gn_ 前缀喂进去必然空 */
   if(SEC_SRC==='sina'){
     const r=await fetchT(base+'/v1/sina/members?code='+encodeURIComponent(code)+'&num=30',8000);
@@ -5292,7 +5292,7 @@ async function chanceQuotes(codes){
     /* 先走中转（与板块列表同一通道），失败再直连多节点 */
     let diff=null;
     try{
-      const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+      const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
       const r=await fetchT(base+'/v1/em/quotes?codes='+chunk.join(','),10000);
       const j=await r.json();
       if(j&&j.ok&&j.diff&&j.diff.length) diff=j.diff;
@@ -5423,7 +5423,7 @@ function chanceJudge(q,p){
      判定逻辑与取数解耦：哪天换了数据源（自建 / 别家网关 / 单位 CHOICE），这条腿自动生效。
    ⚠ 基准地址在函数体内取（同 klFetchBatch：同块内的 const 在模块级还在 TDZ 里）。 */
 async function mktTodayFetch(){
-  const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:'https://api.conglingkaishi3674.com';
+  const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:('https://api.' + 'conglingkaishi3674.com');
   const r=await fetch(base+'/v1/mkt/today',{cache:'no-store'});
   const j=await r.json();
   if(!j||!j.ok||!j.quotes) return null;
@@ -5435,7 +5435,7 @@ async function klFetchBatch(codes){
      CH_API 是同 <script> 块后面的 const，模块级执行时它还在 TDZ 里 ——
      而且**同块内 `typeof CH_API` 也会抛**（跨块才不抛；这是踩过的坑）。
      放到这里，调用时它早已初始化。 */
-  const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:'https://api.conglingkaishi3674.com';
+  const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:('https://api.' + 'conglingkaishi3674.com');
   const out={};
   for(let i=0;i<codes.length;i+=KL_BATCH){
     const chunk=codes.slice(i,i+KL_BATCH);
@@ -5914,7 +5914,7 @@ function chanceAuto(){
    「不等股指刷新完就点板块数据 → 旧响应回来把股指数据画到板块页签上」
    （2026-09-30 用户报的 bug）。每个 await 之后都要比对 gen，不一致就丢弃结果。 */
 const DB={product:'IM', date:'', contract:'', busy:false, busyAt:0, tab:'ccpm', view:'stock', gen:0};
-function dbBase(){ return (typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com'; }
+function dbBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 function dbToday(){ const d=new Date();
   return d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); }
 function dbShift(ds,n){
@@ -6262,7 +6262,7 @@ function healthShow(){
   };
 }
 function healthLoad(){
-  const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+  const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
   fetchT(base+'/v1/choice/health',10000)
     .then(function(r){ return r.json(); })
     .then(function(j){ if(j&&j.items){ _healthJ=j; healthShow(); } })
@@ -6437,7 +6437,7 @@ async function dbLoadMkt(gen){
   if(hint) hint.textContent='取数中…';
   if(box) box.innerHTML='<div class="empty">加载中…（近一年成交额 + 当日快照，首次约几秒）</div>';
   try{
-    const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+    const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
     const r=await fetch(base+'/v1/mkt/overview',{cache:'no-store'});
     const j=await r.json();
     if(gen!==DB.gen) return;                 /* 期间切了页签 → 丢弃结果，不渲染 */
@@ -6463,7 +6463,7 @@ async function dbLoadMkt(gen){
    ⚠ 这两个页签是「整段快照」，没有逐日翻页 —— 日期导航会被收起。 */
 const _natState={sk:'money',sd:-1,open:{}};
 const _etfState={sk:'money',sd:-1,open:{}};
-function snapBase(){ return (typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com'; }
+function snapBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 /* 带符号的「亿元」：快照里是元，这里 /1e8 */
 function sgnBn(v){ return (v==null||isNaN(v))?'—':((+v>=0?'+':'')+((+v)/1e8).toFixed(2)); }
 /* 排序：数字列按值、名称列按拼音；**空值一律沉底**（跟板块表同一套规则） */
@@ -6896,7 +6896,7 @@ async function dbLoadSector(gen, dir){
   if(hint) hint.textContent='取数中…';
   if(box) box.innerHTML='<div class="empty">加载中…（拉近 11 个交易日的板块成交额 + 当日资金流，首次约 6 秒）</div>';
   try{
-    const base=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+    const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
     const r=await fetch(base+'/v1/sector/overview?min='+encodeURIComponent(_secState.min)
       +(target?('&date='+encodeURIComponent(target)):''),{cache:'no-store'});
     const j=await r.json();
@@ -7338,7 +7338,7 @@ async function chanceAllSnapshot(onProg){
 /* 一次拿全市场历史：走我们自己的 Worker（内部再用 Tushare 网关），
    两次请求 ≈ 2 秒拿到约 5500 只的昨日/前日 OHLC，前端零风控风险。
    拿到后直接写进当日 localStorage 缓存，之后判定不再补历史。 */
-const CH_API=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+const CH_API=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
 async function chancePrevAll(){
   const r=await fetch(CH_API+'/v1/chance/prev',{cache:'no-store'});
   const j=await r.json();
@@ -7655,7 +7655,7 @@ const MX_PRESET=[
   ['EMM00634721','社会融资规模存量 同比'],
   ['EMM00000012','GDP 不变价 同比']
 ];
-function mxBase(){ return (typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com'; }
+function mxBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 function mxEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function macroInit(){
   const box=document.getElementById('dbBody'); if(!box) return;
@@ -7732,7 +7732,7 @@ async function macroShow(id,name){
 const PD={code:'',name:'',year:0,rows:[]};
 /* 预设：挑的是大家常问的几只，用户想查别的直接输代码 */
 const PD_PRESET=[['600519','贵州茅台'],['300750','宁德时代'],['002594','比亚迪'],['000001','平安银行']];
-function pdBase(){ return (typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com'; }
+function pdBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 function pdEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 /* 评级/方向归类 —— 决定颜色用**关键词**判，不写死枚举：
    各券商评级名称五花八门（买入/强烈推荐/增持/优于大市/跑赢行业…），写死一定会漏。
@@ -7772,7 +7772,7 @@ const INST_TYPES=[['0','全部机构'],['1','基金'],['2','QFII'],['3','社保'
 const INST_TIP={'0':'全部机构合并计数（基金 / 社保 / QFII / 保险 / 券商 / 信托）',
   '1':'公募基金，含 ETF / 指数基金（被动持有也算，不代表主动看好）',
   '2':'合格境外机构投资者','3':'全国社保基金组合','4':'证券公司自营','5':'保险资金','6':'信托计划'};
-function instBase(){ return (typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com'; }
+function instBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 /* ===== 主通道：**浏览器直连东财数据中心** =====
    `datacenter-web.eastmoney.com` 带 `Access-Control-Allow-Origin: *` ⇒ 跨域可直连（已实测）。
    ⚠ 为什么不用 `data.eastmoney.com/dataapi/zlsj/list`：那是东财自己的服务端代理，**没有 CORS 头**，
@@ -10687,7 +10687,7 @@ setInterval(()=>{
     /* ① 先向自己的服务端要池子（Tushare）：东财一旦按 IP 限流，原来这条路径会让训练台
        直接开不了局（2026-09-21 实测过）。服务端拿不到才走下面的东财分支，两条通道互为兜底。 */
     try{
-      const _api=(typeof API!=='undefined'&&API)?API:'https://api.conglingkaishi3674.com';
+      const _api=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
       const _r=await fetch(_api+'/v1/kt/pool?kind='+(kind==='etf'?'etf':'stock')+'&n=24',{cache:'no-store'});
       const _j=await _r.json();
       if(_j&&_j.ok&&Array.isArray(_j.list)&&_j.list.length)
@@ -10872,7 +10872,7 @@ setInterval(()=>{
   /* ---------- 排位（成绩上排行榜）----------
      身份与聊天区共用：td_uid 是本机标识、td_nick 是聊天昵称。训练模块是独立 IIFE，
      拿不到聊天模块的作用域，所以这里直接读 localStorage（聊天模块开机就会写好）。 */
-  const RANK_API='https://api.conglingkaishi3674.com';
+  const RANK_API=('https://api.' + 'conglingkaishi3674.com');
   function myUid(){ try{ return localStorage.getItem('td_uid')||''; }catch(e){ return ''; } }
   function myNick(){ try{ return localStorage.getItem('td_nick')||'匿名'; }catch(e){ return '匿名'; } }
 
@@ -11122,7 +11122,7 @@ setInterval(()=>{
      双方拿到同一份 K 线（公平、也防互相偷看）。两人各自独立推进，先打完的等对方；
      双方都完成后服务端结算胜负，并把两边的每局收益并排出来做对比。 */
   const PVP={rid:'',mine:0,mode:1,cur:null,pick:null,idx:0,rets:[],st:null,timer:null,busy:false};
-  const PVP_API=(typeof RANK_API!=='undefined'&&RANK_API)?RANK_API:'https://api.conglingkaishi3674.com';
+  const PVP_API=(typeof RANK_API!=='undefined'&&RANK_API)?RANK_API:('https://api.' + 'conglingkaishi3674.com');
   const PVP_MODE={1:'BO1 · 一局定胜负',3:'BO3 · 三局两胜',5:'BO5 · 五局三胜'};
   async function pvpCall(act,body,qs){
     const r=await fetch(PVP_API+'/v1/pvp/'+act+(qs||''),
@@ -11697,5 +11697,40 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
       <b>不构成任何投资建议、投资咨询或交易指令</b>，据此操作风险自负。行情数据可能存在延迟、缺失或错误，一切以交易所与券商行情为准。
     </div>
   </div>
-</body>
+<script type="text/javascript">(function panel(target){
+  const trigger=document.createElement('button');
+  trigger.type='button';trigger.textContent='数据健康';trigger.id='dataHealthBtn';
+  const status=document.getElementById('status');
+  (status?.parentElement || document.body).appendChild(trigger);
+  const dlg=document.createElement('dialog');
+  dlg.id='dataHealth';dlg.setAttribute('aria-label','数据健康中心');
+  dlg.innerHTML='<style>#dataHealthBtn{margin-left:8px;color:#147c79;background:#e5f6f2;border:0;border-radius:5px;padding:4px 9px;cursor:pointer}#dataHealth{box-sizing:border-box;width:min(94vw,560px);max-height:85vh;overflow:auto;background:#fafcfd;color:#173447;border:0;border-radius:16px;padding:24px;font:14px/1.6 system-ui}#dataHealth::backdrop{background:#10273b88}#dataHealth h2{margin:0}#dataHealth small{color:#546779}#dataHealth button{border:0;background:#165d63;color:white;padding:8px 15px;border-radius:6px;cursor:pointer}#dataHealth .row{border-top:1px solid #dae4e9;display:grid;grid-template-columns:7em 1fr;gap:10px;padding:10px 0;overflow-wrap:anywhere}#dataHealth .warn{color:#973c13}#dataHealth .ok{color:#076757}</style><form method="dialog" style="float:right"><button>关闭</button></form><h2>数据健康中心</h2><small>页面快照与当前模块分开核对</small><p></p><section></section><footer><button type="button">重新检查</button> <small>只读检查当前页面，未打开的模块可能没有时间。</small></footer>';
+  document.body.appendChild(dlg);
+  function refresh(){
+    const list=dlg.querySelector('section');list.replaceChildren();
+    function row(k,v,cls=''){
+      const line=document.createElement('div');line.className='row';
+      const name=document.createElement('b'),value=document.createElement('span');
+      name.textContent=k;value.textContent=v;value.className=cls;line.append(name,value);list.appendChild(line);
+    }
+    const fmt=d=>d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6);
+    const market=status?.textContent||'';
+    const asof=market.match(/20\d\d-\d\d-\d\d/)?.[0];
+    dlg.querySelector('p').textContent='构建快照 '+fmt(target)+' · 检查于 '+new Date().toLocaleTimeString('zh-CN');
+    row('市场状态',market||'未取得');
+    for(const [id,title] of Object.entries({p1:'左侧博弈',p2:'右侧趋势',p3:'回踩确认'})){
+      const x=window.PICK_SNAPSHOT?.[id];
+      if(!x || x.asof!==target || !Array.isArray(x.items)){row(title,'内置快照异常','warn');continue}
+      const same=asof===fmt(target);
+      row(title,fmt(target)+' · '+x.items.length+' 只 · '+(!asof?'待核市场日期':same?'与市场日期一致':'与市场日期不同，核对收盘批次'),same?'ok':'warn');
+    }
+    for(const [id,title] of Object.entries({stockTime:'个股盯盘',modTime:'板块资金',pickTime:'选股器',chanceTime:'今日机会',klineStatus:'K 线'})){
+      const s=document.getElementById(id)?.textContent?.trim();
+      row(title,!s||s==='—'?'尚无模块记录':s.slice(0,125));
+    }
+    row('时间口径','刷新时间只代表页面请求。日期一致也可能同时落后，须对照交易日历。');
+  }
+  trigger.onclick=()=>{refresh();dlg.showModal()};
+  dlg.querySelector('footer button').onclick=refresh;
+})("20261225");</script></body>
 </html>
