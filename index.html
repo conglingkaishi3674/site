@@ -6561,6 +6561,50 @@ function dbShowLast(kind,hint,target){
     return true;
   }catch(e){return false}
 }
+function dbDailySummary(data){
+  if(!data||!Array.isArray(data.days)||!data.bars)return null;
+  const [a,b]=data.days;
+  const dates=[a,b].map(d=>String(d).replace(/-/g,''));
+  if(!dates.every(d=>/^20[0-9]{6}$/.test(d))||dates[0]<=dates[1])return null;
+  const newer=data.bars[a],older=data.bars[b];
+  if(!newer||!older)return null;
+  let up=0,down=0,flat=0;
+  for(const code of Object.keys(newer)){
+    if(!/^[0-9]{6}$/.test(code))continue;
+    const c=newer[code]?.[2],prev=older[code]?.[2];
+    if(!Number.isFinite(c)||!Number.isFinite(prev)||c<=0||prev<=0)continue;
+    if(c>prev)up++;else if(c<prev)down++;else flat++;
+  }
+  const n=up+down+flat;
+  if(!n)return null;
+  const fmt=d=>d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6);
+  return [fmt(dates[0])+' 对比 '+fmt(dates[1]),'两日都有收盘价的样本 '+n+' 只',
+    '收盘价上升 '+up+' 只 · 持平 '+flat+' 只 · 下降 '+down+' 只',
+    '按未复权收盘价直接比较，除权除息会影响结果。仅作样本比较，不代表交易所涨跌家数。'];
+}
+async function dbMarketFallback(gen,box,hint,reason){
+  if(!box||gen!==DB.gen)return;
+  const message='大盘总览暂不可用 · '+reason;
+  if(hint)hint.textContent=message;
+  box.textContent='正在检查可用的日线快照…';
+  let rows=null,source='本机缓存';
+  try{rows=dbDailySummary(chanceCacheGet())}catch{}
+  if(!rows){
+    const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),15000);
+    try{
+      const r=await fetch(CH_API+'/v1/chance/prev',{cache:'no-store',signal:ctl.signal});
+      if(r.ok){const data=await r.json();if(data?.ok)rows=dbDailySummary(data)}
+      source='全市场日线接口';
+    }catch{}finally{clearTimeout(timer)}
+  }
+  if(gen!==DB.gen)return;
+  box.replaceChildren();
+  const card=document.createElement('section');
+  card.style.cssText='margin:16px 0;padding:18px;border:1px solid var(--line);border-radius:10px;line-height:1.9';
+  const lines=rows?['日线样本概况 · '+source+'（非实时）',...rows,'成交额、资金流及排行待总览恢复后显示。']:['当前没有可用的大盘或日线快照，请稍后刷新。'];
+  lines.forEach((text,i)=>{const line=document.createElement(i?'div':'strong');line.textContent=text;card.appendChild(line)});
+  box.appendChild(card);
+}
 /* DB_READ_END */
 async function dbLoadMkt(gen){
   if(gen==null) gen=DB.gen;   /* 兜底：漏传代次的调用点按「当前代次」处理，而不是当成过期丢掉 */
@@ -6577,8 +6621,7 @@ async function dbLoadMkt(gen){
   }catch(e){
     if(gen!==DB.gen) return;
     if(dbShowLast('mkt',hint,''))return;
-    if(box) box.innerHTML='<div class="empty">❌ '+ces(String((e&&e.message)||e))+'</div>';
-    if(hint) hint.textContent='加载失败';
+    await dbMarketFallback(gen,box,hint,e?.message||'请稍后刷新');
   }
 }
 /* ============ 国家队动向 / ETF 申赎（数据浏览第 5、6 个页签）============
@@ -7470,7 +7513,7 @@ async function chanceAllSnapshot(onProg){
    拿到后直接写进当日 localStorage 缓存，之后判定不再补历史。 */
 const CH_API=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
 function chanceValidDaily(j){
-  return !!(j&&Array.isArray(j.days)&&j.days.length>=3&&j.bars&&j.days.slice(0,3).every((d,i)=>{
+  return !!(j&&Array.isArray(j.days)&&j.days.length>=2&&(j.days.length>=3||String(j.days[0]).replace(/-/g,'')<chanceBaseDayOf(j.days))&&j.bars&&j.days.slice(0,3).every((d,i)=>{
     const day=String(d).replace(/-/g,'');
     const map=j.bars[d];
     return /^20[0-9]{6}$/.test(day)&&(!i||String(j.days[i-1]).replace(/-/g,'')>day)&&
@@ -7484,7 +7527,7 @@ async function chancePrevAll(retried=false){
     const r=await fetch(CH_API+'/v1/chance/prev',{cache:'no-store',signal:ctl.signal});
     if(!r.ok)throw Object.assign(Error('日线服务返回 '+r.status),{status:r.status});
     const j=await r.json();
-    if(!j?.ok||!chanceValidDaily(j))throw Error('近三日日线不完整');
+    if(!j?.ok||!chanceValidDaily(j))throw Error('扫描所需日线不完整');
     chanceCacheSave({days:j.days,bars:j.bars,names:j.names});
     return j;
   }catch(e){
