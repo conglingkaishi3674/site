@@ -2348,6 +2348,20 @@ function calibCalendar(){
 calibCalendar();
 setInterval(calibCalendar,10*60*1000);
 function tradingNow(d){const t=d.getHours()*60+d.getMinutes();return isTradingDay(d)&&((t>=570&&t<=690)||(t>=780&&t<=900));}
+function flowStatusAt(now,stamp,fresh){
+  if(!tradingNow(now))return statusText(now);
+  if(!fresh)return '🟡 盘中 · 缓存数据';
+  const time=String(stamp||'').trim();
+  const match=time.match(/^(?:(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})\s+)?([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/);
+  if(!match)return '🟡 盘中 · 分时时间未确认';
+  const [,y,m,d,h,min]=match;
+  if(y&&(+y!==now.getFullYear()||+m!==now.getMonth()+1||+d!==now.getDate()))return '🟡 盘中 · 分时日期不符';
+  const t=+h*60 + +min, n=now.getHours()*60+now.getMinutes();
+  if(t<570||t>900||t>n+1||(t>690&&t<780))return '🟡 盘中 · 分时时间异常';
+  const lag=n-t-(n>=780&&t<=690?90:0);
+  if(lag>=5)return '🟡 盘中 · 分时滞后 '+lag+' 个交易分钟';
+  return y?statusText(now):'盘中 · 仅核对分时时分';
+}
 function statusText(d){if(!isTradingDay(d))return "⚪ 非交易日（最近收盘）";
   if(tradingNow(d))return "🟢 盘中实时";const t=d.getHours()*60+d.getMinutes();
   if(t>690&&t<780)return "🟡 午间休市";return "🔵 盘前/已收盘";}
@@ -2490,7 +2504,7 @@ async function refresh(){
     document.getElementById("cardBreadth").textContent=nin+" / "+nout;
     document.getElementById("cardBreadthMeta").textContent=`净流入 ${nin} · 净流出 ${nout}（共 ${nin+nout} 板块）`;
 
-    const stxt=statusText(now);
+    const stxt=flowStatusAt(now,lastT,sec.fresh);
     /* 数据源标注：非交易时段走 Choice 时**必须把数据日期带出来** ——
        否则用户会把上一交易日的收盘数据当成今天的。
        （Choice 的 Dates 返回的是「查询日」而不是数据实际日期，不能拿它来显示。） */
@@ -5054,7 +5068,7 @@ async function refreshWatch(){
     const lastT=(f0&&f0.length)?f0[f0.length-1][0]:"—";
     document.getElementById("watchsvg").innerHTML=renderWatchSVG(seriesList,"自选板块 主力资金净流入（累计·亿元）  截至 "+lastT);
     WATCHCHART=LASTCHART;
-    document.getElementById("watchTime").innerHTML=`更新 ${now.toLocaleTimeString("zh-CN")}<br>截至 ${lastT} · ${statusText(now)}`;
+    document.getElementById("watchTime").innerHTML=`更新 ${now.toLocaleTimeString("zh-CN")}<br>截至 ${lastT} · ${flowStatusAt(now,lastT,true)}`;
   }catch(e){
     document.getElementById("watchTime").textContent="❌ 失败："+e.message;
   }finally{ watchBusy=false; }
@@ -7681,6 +7695,7 @@ async function chanceScanAll(){
   }
   const srcTxt=hasToday? 'Tushare 今日' : '实时行情今日';
   let hit=chanceAllRaw(days,bars,names,todayMap);
+  const roughCount=hit.length;
   if(hint) hint.textContent='全市场 '+days.length+' 天（'+(days||[]).join(' / ')+'）· 顶破那根取「'+srcTxt+'」'
     +' → 判定「'+fmtD(dayT)+' 顶破 '+fmtD(dayY)+'」 → 粗筛 '+hit.length+' 只';
   /* 复核：粗筛只是必要条件，最终以「图上真的有买点标签」为准（见 chanceVerifyOne 注释）。 */
@@ -7695,7 +7710,8 @@ async function chanceScanAll(){
   CHANCE.items=hit; CHANCE.lastAt=Date.now();
   const t2=new Date(), hh2=String(t2.getHours()).padStart(2,'0')+':'+String(t2.getMinutes()).padStart(2,'0');
   if(tm) tm.textContent=chanceStamp(hit.length,hh2);
-  if(!hit.length) box.innerHTML='<div class="empty">'+fmtD(dayT)+' 这根上没有顶破 '+fmtD(dayY)+' 最高价的标的</div>';
+  if(hint)hint.textContent=fmtD(dayT)+' 对比 '+fmtD(dayY)+' · '+srcTxt+' · 粗筛 '+roughCount+' 只 · 图上确认 '+hit.length+' 只 · 本轮结束';
+  if(!hit.length) box.textContent=roughCount?'本轮有粗筛候选，未取得图上买点确认':'本轮可用行情中没有符合粗筛条件的标的';
   return hit;
 }
 (async function(){
