@@ -5817,15 +5817,27 @@ async function chanceScan(){
   /* 复核阶段「画到一半」的节流时间戳（见下面 chanceVerify 的回调） */
   let _lastPaint=0;
   const hint=document.getElementById('chanceHint'), box=document.getElementById('chanceList'), tm=document.getElementById('chanceTime');
-  if(Date.now()<CHANCE.cool){
-    if(hint) hint.textContent='刚才失败过（行情源限流），'+Math.ceil((CHANCE.cool-Date.now())/60000)+' 分钟后可再试 —— 期间频繁点只会延长封禁';
-    CHANCE.busy=false; return;
-  }
+  const poolSelect=document.getElementById('chancePool'),scanBtn=document.getElementById('chanceGo');
+  CHANCE.hits=[];
+  if(tm)tm.textContent='扫描中…';
+  if(box)box.textContent='正在读取本轮数据…';
   try{
+    if(poolSelect)poolSelect.disabled=true;
+    if(scanBtn)scanBtn.disabled=true;
     if(CHANCE.pool==='all'){
+      if(Date.now()<CHANCE.cool){
+        if(tm)tm.textContent='全市场日线暂不可用';
+        if(hint)hint.textContent=Math.ceil((CHANCE.cool-Date.now())/60000)+' 分钟后可重试，也可以切换范围';
+        if(box)box.textContent='本轮未取得有效结果';
+        return;
+      }
       const hit=await chanceScanAll();
-      if(hit) chanceRender(hit);
-      CHANCE.busy=false; return;
+      if(hit===null){
+        if(tm)tm.textContent='全市场扫描未完成';
+        if(box&&box.textContent==='正在读取本轮数据…')box.textContent='本轮未取得有效结果';
+      }else if(hit.length)chanceRender(hit);
+      else CHANCE.hits=[];
+      return;
     }
     /* —— 极简「最近一根」模式：数据源层面自洽，跨零点也不依赖本地日历 ——
        先取选股器命中票的历史日线，按最新一根共同日期定义「昨日」，
@@ -5939,8 +5951,17 @@ async function chanceScan(){
     const t=new Date(), hhmm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
     if(tm) tm.textContent=chanceStamp(hit.length,hhmm);
     if(hint) hint.textContent='昨日 '+pdTxt+' · 有效 '+used+'/'+list.length+' 只 → 粗筛 '+raw.length+' 只 → 图上确认 '+hit.length+' 只 · 每 5 分钟自动再扫';
-  }catch(e){ if(hint) hint.textContent='扫描失败：'+((e&&e.message)||'网络不通'); }
-  CHANCE.busy=false;
+  }catch(e){
+    CHANCE.hits=[];
+    if(tm)tm.textContent='扫描失败';
+    if(box)box.textContent='本轮未取得有效结果';
+    if(hint)hint.textContent='扫描失败：'+((e&&e.message)||'网络不通');
+  }finally{
+    CHANCE.busy=false;
+    if(poolSelect)poolSelect.disabled=false;
+    if(scanBtn)scanBtn.disabled=false;
+    if(tm&&tm.textContent==='扫描中…')tm.textContent='本轮暂无结果';
+  }
 }
 /* 「用户正在看」的判据（2026-09-30 按需求加）：
    ① 最近 2 分钟内在列表上滚动/点击过 → 他在看；
@@ -7448,12 +7469,28 @@ async function chanceAllSnapshot(onProg){
    两次请求 ≈ 2 秒拿到约 5500 只的昨日/前日 OHLC，前端零风控风险。
    拿到后直接写进当日 localStorage 缓存，之后判定不再补历史。 */
 const CH_API=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
+function chanceValidDaily(j){
+  return !!(j&&Array.isArray(j.days)&&j.days.length>=3&&j.bars&&j.days.slice(0,3).every((d,i)=>{
+    const day=String(d).replace(/-/g,'');
+    const map=j.bars[d];
+    return /^20[0-9]{6}$/.test(day)&&(!i||String(j.days[i-1]).replace(/-/g,'')>day)&&
+      map&&typeof map==='object'&&!Array.isArray(map)&&Object.keys(map).length>0;
+  }));
+}
 async function chancePrevAll(){
-  const r=await fetch(CH_API+'/v1/chance/prev',{cache:'no-store'});
-  const j=await r.json();
-  if(!j||!j.ok) throw new Error((j&&j.error)||'收盘数据取不到');
-  chanceCacheSave({days:j.days,bars:j.bars,names:j.names});
-  return j;
+  const ctl=new AbortController();
+  const timer=setTimeout(()=>ctl.abort(),30000);
+  try{
+    const r=await fetch(CH_API+'/v1/chance/prev',{cache:'no-store',signal:ctl.signal});
+    if(!r.ok)throw Error('日线服务返回 '+r.status);
+    const j=await r.json();
+    if(!j?.ok||!chanceValidDaily(j))throw Error('近三日日线不完整');
+    chanceCacheSave({days:j.days,bars:j.bars,names:j.names});
+    return j;
+  }catch(e){
+    if(ctl.signal.aborted)throw Error('等待日线超过 30 秒');
+    throw e;
+  }finally{clearTimeout(timer)}
 }
 /* 粗筛：昨日/前日走 Tushare 批量表，今日可走实时行情 —— **全程不碰东财**
    （东财最容易被限流；腾讯批量报价 600 只一次，全市场 11 个请求，2026-09-28 实测）。
@@ -7503,6 +7540,7 @@ async function chanceScanAll(){
   const hint=document.getElementById('chanceHint'), box=document.getElementById('chanceList'), tm=document.getElementById('chanceTime');
   /* 历史一次拿全市场（Worker → Tushare）。没有缓存先拉，拉不到就冷却，别硬打 */
   let data=chanceCacheGet();
+  if(!chanceValidDaily(data))data=null;
   if(!data){
     if(hint) hint.textContent='取全市场日线…';
     try{
