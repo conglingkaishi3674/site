@@ -1804,7 +1804,7 @@
           · 国债逆回购  push2 板块 b:MK0356（18 个品种；单品种也可以 ulist 取 204001/131810）
           · 可转债      push2 板块 b:MK0354（321 只；f236=转股价值、f237=溢价率 —— 已验证
                         "(现价÷f236−1)×100 === f237" 6/6 精确匹配）
-          · LOF / ETF   push2 板块 b:MK0021（f2=价格、f18=净值 ⇒ 折溢价自己算）
+          · LOF / ETF   仅使用带份额净值的快照
        ⚠ 打新实测（北交所 / REITs）**暂不做**：碎股门槛这类数据全市场没有 API，
          集思录那几页本身也是社区人工维护的。详见 2026-10-18 记忆。 -->
   <section class="section" id="sec-lowrisk">
@@ -1823,7 +1823,7 @@
     <button data-lr="lof">LOF / ETF 折溢价</button>
    </div>
    <div id="lrNote"></div>
-   <div id="lrTable"></div>
+   <div id="lrSource" role="status"></div><div id="lrTable"></div>
    <div class="db-note" id="lrHelp"></div>
   </section>
 
@@ -4158,7 +4158,7 @@ function newsRender(items){
    **全部数据浏览器直连东财**（push2 有 CORS），不经过 Worker、不依赖定时任务、不轮询。
    ⚠ 字段全部实测过（2026-10-18）：
       · 转债 `f236`=转股价值、`f237`=溢价率 —— 验证式 "(现价÷f236−1)×100 === f237" 6/6 精确匹配
-      · LOF  `f2`=价格、`f18`=净值 ⇒ 折溢价自己算
+      · LOF  缺少单位净值时暂停展示
       · 逆回购 `f2` 本身就是年化利率(%)，`b:MK0356` 是 18 个品种的板块
    ⚠ 双低值 = 价格 + 溢价率(%)（集思录口径，越低越好；溢价率为负时按 0 计，否则折价债会被算成"更低"） */
 
@@ -4222,43 +4222,44 @@ async function lrLoadRepo(){
 async function lrLoadCb(){
   const d=await lrFetch('b:MK0354','f12,f14,f2,f3,f232,f234,f236,f237');
   return d.map(function(x){
-    const px=+x.f2||0, prem=+x.f237||0;
+    const px=+x.f2||0, prem=x.f237==null||x.f237===''?NaN:+x.f237;
     return {code:String(x.f12||''), name:String(x.f14||''), px:px, chg:+x.f3||0,
       prem:prem, dbl:px+Math.max(prem,0), cv:+x.f236||0,
       scode:String(x.f232||''), sname:String(x.f234||'')};
   }).filter(function(x){ return x.px>0; }).sort(function(a,b){ return a.dbl-b.dbl; });
 }
-/* LOF / ETF：1366 只，按折价幅度排（折得越多越靠前 = 有安全垫） */
-async function lrLoadLof(){
-  const d=await lrFetch('b:MK0021','f12,f14,f2,f3,f18');
-  return d.map(function(x){
-    const px=+x.f2||0, nav=+x.f18||0;
-    return {code:String(x.f12||''), name:String(x.f14||''), px:px, chg:+x.f3||0, nav:nav,
-      dev:(nav>0&&px>0)?((px/nav-1)*100):null};
-  }).filter(function(x){ return x.px>0&&x.dev!==null; }).sort(function(a,b){ return a.dev-b.dev; });
+
+// 直连报价没有已核实的同日净值，不能据此计算基金折溢价。
+const lrCacheTime=10*60*1000;
+function lrValidRows(t,rows){
+  if(!Array.isArray(rows))return [];
+  const positive=n=>Number.isFinite(n)&&n>0;
+  return rows.filter(x=>x&&x.code&&(t==='repo'
+    ?positive(x.rate)&&Number.isInteger(x.days)&&x.days>0&&x.days<=365
+    :t==='cb'?positive(x.px)&&positive(x.cv)&&Number.isFinite(x.prem)&&Number.isFinite(x.dbl)
+    :positive(x.px)&&positive(x.nav)&&Number.isFinite(x.dev)));
 }
-/* 取数顺序：**服务器快照优先** → 直连东财兜底。
-   ⚠ 为什么快照优先（2026-10-19）：
-     东财 push2 会把云服务器 IP 拉黑（实测封 18 小时未解），周末/部分网络下浏览器也连不上；
-     而这三块都是**日频**数据，收盘后取一次就够 ⇒ 服务器每天 16:10 用 Tushare 抓一份存 `data/lowrisk.json`，
-     前端读它（毫秒级、稳定、不受任何一方网络影响）。快照的 `d` 就是数据所属交易日。
-   ⚠ 快照走 Worker 的 `/v1/choice/snapshot/lowrisk`，**key 由 Worker 加**，前端不碰凭据。
-   ⚠ 东财直连保留为兜底：万一服务器挂了，浏览器还能自己取（多域名轮询）。 */
 async function lrLoadTab(t){
-  if(LR_MEM[t]) return LR_MEM[t];
+  const cached=LR_MEM[t];
+  if(cached&&Date.now()-cached.at<lrCacheTime&&cached.at<=Date.now())return cached;
+  let j;
   try{
     const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
-    const j=await fetchT(base+'/v1/choice/snapshot/lowrisk?t='+Date.now(),20000)
-      .then(function(r){ return r.json(); });
-    if(j&&(j.repo||j.cb||j.lof)){
-      LR_MEM.repo=j.repo||[]; LR_MEM.cb=j.cb||[]; LR_MEM.lof=j.lof||[];
-      LR.dataDay=j.d||''; LR.src='snapshot';
-      return LR_MEM[t]||[];
-    }
-  }catch(e){ /* 快照不可用 → 走直连 */ }
-  const d=await (t==='repo'?lrLoadRepo:(t==='cb'?lrLoadCb:lrLoadLof))();
-  LR.src='em';
-  LR_MEM[t]=d; return d;
+    const r=await fetchT(base+'/v1/choice/snapshot/lowrisk?t='+Date.now(),20000);
+    if(r.ok)j=await r.json();
+  }catch(e){}
+  const day=String(j?.d||'');
+  const iso=day.slice(0,4)+'-'+day.slice(4,6)+'-'+day.slice(6);
+  const date=new Date(iso+'T00:00:00Z');
+  const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  if(j&&j.ok!==false&&/^20[0-9]{6}$/.test(day)&&Number.isFinite(+date)&&date.toISOString().slice(0,10)===iso&&iso<=today){
+    const rows=lrValidRows(t,j[t]);
+    if(rows.length)return LR_MEM[t]={rows,at:Date.now(),label:'快照数据日 '+iso};
+  }
+  if(t==='lof')throw Error('暂无可核对的同日场内价和单位净值，暂停展示折溢价。');
+  const rows=lrValidRows(t,await (t==='repo'?lrLoadRepo:lrLoadCb)());
+  if(!rows.length)throw Error('快照与备用行情均无有效数据，请稍后重试。');
+  return {rows,label:'备用行情 · 数据时间未确认'};
 }
 
 function lrInit(){
@@ -4281,15 +4282,21 @@ function lrInit(){
 }
 
 async function lrRender(){
-  const box=document.getElementById('lrTable'); if(!box) return;
-  const t=LR.tab;
-  if(!LR_MEM[t]) box.innerHTML='<div class="empty">正在从东财取数…（约 1 秒）</div>';
+  const box=document.getElementById('lrTable'); if(!box)return;
+  const t=LR.tab,gen=LR.gen=(LR.gen||0)+1;
+  for(const id of ['lrCards','lrHelp','lrSource']){
+    const el=document.getElementById(id);if(el)el.textContent='';
+  }
+  box.textContent='正在核对数据…';
   try{
-    const d=await lrLoadTab(t);
-    lrCards(t,d);
-    lrPaint(t,d);
+    const item=await lrLoadTab(t);
+    if(gen!==LR.gen||t!==LR.tab)return;
+    lrCards(t,item.rows);
+    lrPaint(t,item.rows);
+    document.getElementById('lrSource').textContent=item.label+' · 有效样本 '+item.rows.length+' 条';
   }catch(e){
-    box.innerHTML='<div class="empty">❌ '+ces(String((e&&e.message)||e))+'</div>';
+    if(gen!==LR.gen||t!==LR.tab)return;
+    box.textContent=String(e?.message||'数据暂不可用');
   }
 }
 
