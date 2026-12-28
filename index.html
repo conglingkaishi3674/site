@@ -11807,6 +11807,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     </div>
   </div>
 <script type="text/javascript">(function panel(target){
+  const counts=/* PICK_COUNTS */[["20261225",89,147,33],["20261217",57,249,24],["20261216",59,258,24],["20261215",55,246,38],["20261214",53,203,46],["20261211",55,203,32],["20261210",36,190,40],["20261209",37,204,32]]/* END_COUNTS */;
   const trigger=document.createElement('button');
   trigger.type='button';trigger.textContent='数据健康';trigger.id='dataHealthBtn';
   const status=document.getElementById('status');
@@ -11815,6 +11816,31 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   dlg.id='dataHealth';dlg.setAttribute('aria-label','数据健康中心');
   dlg.innerHTML='<style>#dataHealthBtn{margin-left:8px;color:#147c79;background:#e5f6f2;border:0;border-radius:5px;padding:4px 9px;cursor:pointer}#dataHealth{box-sizing:border-box;width:min(94vw,560px);max-height:85vh;overflow:auto;background:#fafcfd;color:#173447;border:0;border-radius:16px;padding:24px;font:14px/1.6 system-ui}#dataHealth::backdrop{background:#10273b88}#dataHealth h2{margin:0}#dataHealth small{color:#546779}#dataHealth button{border:0;background:#165d63;color:white;padding:8px 15px;border-radius:6px;cursor:pointer}#dataHealth .row{border-top:1px solid #dae4e9;display:grid;grid-template-columns:7em 1fr;gap:10px;padding:10px 0;overflow-wrap:anywhere}#dataHealth .warn{color:#973c13}#dataHealth .ok{color:#076757}</style><form method="dialog" style="float:right"><button>关闭</button></form><h2>数据健康中心</h2><small>页面快照与当前模块分开核对</small><p></p><section></section><footer><button type="button">重新检查</button> <small>只读检查当前页面，未打开的模块可能没有时间。</small></footer>';
   document.body.appendChild(dlg);
+  if(counts.length){
+    const box=document.createElement('details');
+    const head=document.createElement('summary');
+    head.textContent='选股历史 · 最近 '+counts.length+' 期公开快照';
+    head.style.cursor='pointer';
+    const table=document.createElement('table');
+    table.style.cssText='width:100%;text-align:right;font-size:13px;font-variant-numeric:tabular-nums';
+    function line(values,tag){
+      const tr=document.createElement('tr');
+      values.forEach((v,i)=>{
+        const cell=document.createElement(tag);
+        cell.textContent=v;
+        cell.style.cssText='border-bottom:1px solid #dae4e9;padding:6px 1px;'+(i?'':'text-align:left');
+        tr.appendChild(cell);
+      });
+      table.appendChild(tr);
+    }
+    line(['快照日期','左侧博弈','右侧趋势','回踩确认'],'th');
+    for(const [d,...nums] of counts)line([d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6),...nums],'td');
+    const note=document.createElement('small');
+    note.textContent='单位为只。仅统计已收录的公开快照，日期可能不连续。缺档不计为零，同日以最后一次发布为准。';
+    box.style.cssText='margin:12px 0;color:#165d63';
+    box.append(head,table,note);
+    dlg.querySelector('section').before(box);
+  }
   function flow(){
     const state=status?.textContent||'';
     if(/历史回看/.test(state))return ['历史回看，暂停实时检查',''];
@@ -11824,10 +11850,12 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const date=new Date(cn.getUTCFullYear(),cn.getUTCMonth(),cn.getUTCDate(),12);
     const open=typeof isTradingDay==='function'?isTradingDay(date):state.includes('盘中实时');
     if(!open||minute<570||minute>900||(minute>690&&minute<780))return ['休市时段，暂停分钟检查',''];
-    if(minute<575||(minute>=780&&minute<785))return ['开盘前 5 分钟，等待分时更新',''];
+    if(minute<575||(minute>=780&&minute<785))return ['开盘后首 5 分钟，等待分时更新',''];
     const time=document.getElementById('lastt')?.textContent?.trim()||'';
     const m=time.match(/(?:^|\s)([01]?\d|2[0-3]):([0-5]\d)(?::\d\d)?$/);
     if(!m)return ['暂未取得板块分时时间','warn'];
+    const stamped=time.match(/(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if(stamped && (+stamped[1]!==cn.getUTCFullYear()||+stamped[2]!==cn.getUTCMonth()+1||+stamped[3]!==cn.getUTCDate()))return ['分时日期与北京时间不一致，请核对数据源','warn'];
     const t=+m[1]*60 + +m[2];
     if(t>minute+1||t<570||(t>690&&t<780))return ['分时时间异常，请核对时钟与数据源','warn'];
     const lag=minute-t-(minute>=780&&t<=690?90:0);
