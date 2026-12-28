@@ -6522,7 +6522,7 @@ async function dbReadSnapshot(url,kind,gen,target=''){
   for(let pass=0;pass<2;pass++){
     if(gen!==DB.gen)return null;
     const ctl=new AbortController();
-    const timer=setTimeout(()=>ctl.abort(),11000);
+    const timer=setTimeout(()=>ctl.abort(),kind==='mkt'&&pass?45000:11000);
     let status=0;
     try{
       const r=await fetch(url,{cache:'no-store',signal:ctl.signal});
@@ -6540,7 +6540,7 @@ async function dbReadSnapshot(url,kind,gen,target=''){
       if(gen!==DB.gen)return null;
       if(status===404&&target)throw Error('未找到 '+target+' 的存档');
       if(status>=400&&status<500&&status!==408)throw Error('请求未成功（HTTP '+status+'），请稍后刷新');
-      if(pass)throw Error('数据暂不可用，已重试一次，请稍后刷新');
+      if(pass)throw Error((ctl.signal.aborted?'数据请求超时':status>=500?'数据服务返回 '+status:status===200?'数据不完整或日期不符':'网络暂不可用')+'，已重试一次，请稍后刷新');
     }finally{clearTimeout(timer)}
     const hint=document.getElementById('dbHint');
     if(hint)hint.textContent='首次读取未成功，正在重试…';
@@ -7477,18 +7477,23 @@ function chanceValidDaily(j){
       map&&typeof map==='object'&&!Array.isArray(map)&&Object.keys(map).length>0;
   }));
 }
-async function chancePrevAll(){
+async function chancePrevAll(retried=false){
   const ctl=new AbortController();
   const timer=setTimeout(()=>ctl.abort(),30000);
   try{
     const r=await fetch(CH_API+'/v1/chance/prev',{cache:'no-store',signal:ctl.signal});
-    if(!r.ok)throw Error('日线服务返回 '+r.status);
+    if(!r.ok)throw Object.assign(Error('日线服务返回 '+r.status),{status:r.status});
     const j=await r.json();
     if(!j?.ok||!chanceValidDaily(j))throw Error('近三日日线不完整');
     chanceCacheSave({days:j.days,bars:j.bars,names:j.names});
     return j;
   }catch(e){
-    if(ctl.signal.aborted)throw Error('等待日线超过 30 秒');
+    if(!retried&&(ctl.signal.aborted||e.name==='TypeError'||e.status===408||e.status>=500)){
+      const hint=document.getElementById('chanceHint');
+      if(hint)hint.textContent='日线响应较慢，正在重试一次…';
+      return chancePrevAll(true);
+    }
+    if(ctl.signal.aborted)throw Error('等待日线超过 30 秒，已重试一次');
     throw e;
   }finally{clearTimeout(timer)}
 }
