@@ -5477,10 +5477,13 @@ function chanceJudge(q,p){
    ⚠ 基准地址在函数体内取（同 klFetchBatch：同块内的 const 在模块级还在 TDZ 里）。 */
 async function mktTodayFetch(){
   const base=(typeof CH_API!=='undefined'&&CH_API)?CH_API:('https://api.' + 'conglingkaishi3674.com');
-  const r=await fetch(base+'/v1/mkt/today',{cache:'no-store'});
-  const j=await r.json();
-  if(!j||!j.ok||!j.quotes) return null;
-  return j;
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),11000);
+  try{
+    const r=await fetch(base+'/v1/mkt/today',{cache:'no-store',signal:ctl.signal});
+    if(!r.ok)return null;
+    const j=await r.json();
+    return j&&j.ok&&j.quotes?j:null;
+  }finally{clearTimeout(timer)}
 }
 const KL_BATCH=20;      // 与服务端单次上限一致（服务端要留 subrequest 额度）
 async function klFetchBatch(codes){
@@ -7570,7 +7573,7 @@ function chanceAllRaw(days,bars,names,todayMap){
     if(!t||!y||!p) continue;
     const th=+t[0], tl=+t[1], yh=+y[0], yl=+y[1], pl=+p[1], yc=+y[2], tc=+t[2];
     if(!isFinite(th)||!isFinite(tl)||!isFinite(yh)||!isFinite(yl)||!isFinite(pl)) continue;
-    if(!(th>0)||!(tl>0)) continue;          // 停牌 / 尚未开盘 → 没有当日行情，跳过
+    if(!(tl>0&&th>=tl&&yl>0&&yh>=yl&&pl>0)) continue;          // 停牌 / 尚未开盘 → 没有当日行情，跳过
     if(!(yl<pl)) continue;                  // ① 昨日是局部低点
     if(!(th>yh)) continue;                  // ② 顶破那根越过昨日最高
     if(!(tl>yl)) continue;                  // ③ 没把昨日低点刷新掉
@@ -7642,10 +7645,10 @@ async function chanceScanAll(){
       if(hint) hint.textContent='取全市场今日行情…';
       mkt=await mktTodayFetch();
     }catch(e){ mkt=null; }
-    if(mkt&&mkt.quotes){
+    if(mkt&&mkt.quotes&&String(mkt.day||'').replace(/-/g,'')===tk){
       for(const c in mkt.quotes){
         const q=mkt.quotes[c];
-        if(!q||!(+q[0]>0)||!(+q[1]>0)) continue;
+        if(!q||!Number.isFinite(+q[0])||!(+q[1]>0&&+q[0]>=+q[1])) continue;
         todayMap[c]=[+q[0],+q[1],+q[2]];
       }
     }
@@ -7660,7 +7663,7 @@ async function chanceScanAll(){
         const q=tx[c];
         liveGot++;
         if(String(q.ts).slice(0,8)!==tk) { liveStale++; continue; }   // 行情不是今天的（停牌/隔夜）
-        if(!(q.hi>0)||!(q.lo>0)) { liveStale++; continue; }          // 尚未开盘
+        if(!Number.isFinite(+q.hi)||!(+q.lo>0&&+q.hi>=+q.lo)) { liveStale++; continue; }          // 尚未开盘
         todayMap[c]=[q.hi,q.lo,q.price];
       }
     }
