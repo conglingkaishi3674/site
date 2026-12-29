@@ -1227,7 +1227,7 @@
   <div class="module-header">
    <div class="module-title">
     <h2>板块资金流 · 盘中</h2>
-    <p>当日累计主力资金净流入（亿元），每条线一个板块，末端标注金额；右侧异动按近 5 分钟 Δ净流入排名。</p>
+    <p>累计资金净流入（亿元，新浪为净流入，东财为主力净流入），每条线一个板块，末端标注金额；右侧异动按近 5 分钟 Δ净流入排名。</p>
    </div>
    <div style="display:flex;align-items:center;gap:12px">
     <div class="timestamp" id="modTime">—</div>
@@ -1252,8 +1252,8 @@
   </div>
 
   <div class="panel">
-   <h3>主力资金净流入 · 累计分时曲线<span style="float:right;font-weight:400"><button id="histBtn" class="btn secondary" style="font-size:11px;padding:2px 10px">📅 历史回看</button></span></h3>
-   <p class="panel-sub">分钟级更新、几十秒延迟。暖色 = 流入端、冷色 = 流出端，按末端金额排序。鼠标悬停看各板块该时刻数值。</p>
+   <h3>板块净流入 · 累计分时曲线<span style="float:right;font-weight:400"><button id="histBtn" class="btn secondary" style="font-size:11px;padding:2px 10px">📅 历史回看</button></span></h3>
+   <p class="panel-sub">新浪约每 5 分钟采集，实际时点见上方。暖色 = 流入端、冷色 = 流出端，按末端金额排序。鼠标悬停看各板块该时刻数值。</p>
    <div id="histBar" class="hist-bar" style="display:none"></div>
    <div class="chart" id="chart">
     <div id="chartsvg">加载曲线中…（首次抓取约需数秒）</div>
@@ -2072,7 +2072,18 @@ function fetchT(url,ms,opt){
   const o=Object.assign({cache:'no-store'},opt||{},{signal:ctl.signal});
   return fetch(url,o).finally(function(){ clearTimeout(tm); });
 }
+let latestFlowGroup='';
 async function fetchAllSectors(industry){
+  const when=new Date();
+  if(isTradingDay(when)&&when.getHours()*60+when.getMinutes()>=570&&when.getHours()*60+when.getMinutes()<905){
+    try{
+      const res=await fetchT(histBase()+'/v1/choice/liveflow?chart=1&type='+(industry?'industry':'concept'),9500);
+      const data=await res.json();
+      if(data.ok&&data.src==='sina'&&data.fresh&&data.day===keepDay(when)&&Array.isArray(data.list)&&data.n===data.list.length&&data.n>=Math.max(industry?35:120,data.total*0.9)&&data.series&&data.list.every(r=>/^(gn_|new_)[A-Za-z0-9_]+$/.test(r[0])&&typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Number.isFinite(r[2]))&&[data.first,data.last].every(t=>/^[0-9]{2}:[0-9]{2}$/.test(t)&&checkedFlow([[t,0]],new Date(),false))&&Date.now()-data.at<610000&&Date.now()-data.at>=-60000){
+        SEC_SRC='sina';return data;
+      }
+    }catch(e){}
+  }
   const errs=[];
   const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
   /* ⓿ **非交易时段：优先读 Choice 快照**（数据源优先级：有 Choice 用 Choice，
@@ -2456,11 +2467,12 @@ async function refresh(){
     if(!sec.list){ for(const id of ['lb','chartsvg','anom','cardIn','cardOut','cardInMeta','cardOutMeta','cardAnom','cardAnomMeta','cardBreadth','cardBreadthMeta','lastt','updated','modTime']){const el=document.getElementById(id);if(el)el.textContent='暂无可核验数据';} HISTORY.length=0;throw sec.err||new Error('无可核验的板块数据');}
     const sectors=sec.list;
     /* 板块名单来自哪套代码体系，分时就得跟着走同一套（BK**** 与 new_、gn_ 前缀不通用） */
+    if(!sec.fresh&&sec.src==='choice')SEC_SRC='choice';
     const useSina=(sec.src==='sina');
     const curr={};let nin=0,nout=0;
     for(const [c,n,v] of sectors){if(accept(n)){const yi=v/1e8;curr[c]=[cleanName(n),yi];if(yi>=0)nin++;else nout++;}}
     const picked=selectSectors(sectors,CFG.top);
-    const got=!sec.fresh||sec.src==="choice"?picked.map(([c,n])=>[n,null,c]):await Promise.all(picked.map(([c,n])=>fetchIntraday(c,useSina).then(s=>[n,s,c]).catch(()=>[n,null,c])));
+    const got=sec.series?picked.map(([c,n])=>[n,sec.series[c]||null,c]):!sec.fresh||sec.src==="choice"?picked.map(([c,n])=>[n,null,c]):await Promise.all(picked.map(([c,n])=>fetchIntraday(c,useSina).then(s=>[n,s,c]).catch(()=>[n,null,c])));
     const now=new Date();
     if(HIST.cur||HIST.busy)return;
     const seriesList=[];
@@ -2498,7 +2510,7 @@ async function refresh(){
     const f0=seriesList.length?seriesList[0][1]:null;
     const lastT=(f0&&f0.length)?f0[f0.length-1][0]:"—";
     /* 口径跟着数据源走：东财是「主力 = 超大单+大单」，新浪兜底时是「全部资金」，别标错 */
-    const flowLabel=(sec.src==='sina')?'资金净流入':'主力资金净流入';
+    const flowLabel=(sec.src==='sina')?'新浪资金净流入':'主力资金净流入';
     document.getElementById("chartsvg").innerHTML=renderSVG(seriesList,kind+"板块 "+flowLabel+"（累计·亿元）  截至 "+lastT
       +(heldUsed?("  · 分时留存 "+heldUsed):""));
 
@@ -2513,6 +2525,7 @@ async function refresh(){
     document.getElementById("lb").innerHTML=h||'<tr><td class="empty">暂无</td></tr>';
 
     let ain=[],aout=[];
+    const group=sec.src+'|'+kind+'|'+keepDay(now); if(group!==latestFlowGroup){ HISTORY.length=0; latestFlowGroup=group; }
     if(sec.fresh&&tradingNow(now)){const prev=pickHistory(now,CFG.anomalyWin);[ain,aout]=scanAnom(curr,prev,CFG.anomalyRank,CFG.anomalyFloor);}
     if(!sec.fresh) HISTORY.length=0; else HISTORY.push({t:now,snap:curr});const cutoff=now-Math.max(40,CFG.anomalyWin*4)*60000;
     while(HISTORY.length&&HISTORY[0].t.getTime()<cutoff)HISTORY.shift();
@@ -2533,7 +2546,7 @@ async function refresh(){
     document.getElementById("cardBreadth").textContent=nin+" / "+nout;
     document.getElementById("cardBreadthMeta").textContent=`净流入 ${nin} · 净流出 ${nout}（共 ${nin+nout} 板块）`;
 
-    const stxt=flowStatusAt(now,lastT,sec.fresh);
+    const stxt=sec.series?('新浪净流入 · '+sec.day+' '+sec.first+(sec.first===sec.last?'':' 至 '+sec.last)+' · 覆盖 '+sec.n+'/'+sec.total+' · 延时快照'):flowStatusAt(now,lastT,sec.fresh);
     /* 数据源标注：非交易时段走 Choice 时**必须把数据日期带出来** ——
        否则用户会把上一交易日的收盘数据当成今天的。
        （Choice 的 Dates 返回的是「查询日」而不是数据实际日期，不能拿它来显示。） */
