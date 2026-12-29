@@ -1256,6 +1256,7 @@
    <h3>板块净流入 · 累计分时曲线<span style="float:right;font-weight:400"><button id="histBtn" class="btn secondary" style="font-size:11px;padding:2px 10px">📅 历史回看</button></span></h3>
    <p class="panel-sub">新浪约每 5 分钟采集，实际时点见上方。暖色 = 流入端、冷色 = 流出端，按末端金额排序。鼠标悬停看各板块该时刻数值。</p>
    <div id="histBar" class="hist-bar" style="display:none"></div>
+   <div id="sectorCoverageGap" style="margin:8px 0;font-size:12px;line-height:1.7" hidden></div>
    <div class="chart" id="chart">
     <div id="chartsvg">加载曲线中…（首次抓取约需数秒）</div>
     <div id="crosshair"></div>
@@ -2561,6 +2562,7 @@ async function refresh(){
     document.getElementById("cardBreadth").textContent=nin+" / "+nout;
     document.getElementById("cardBreadthMeta").textContent=`净流入 ${nin} · 净流出 ${nout}（共 ${nin+nout} 板块）`;
 
+    sectorCoverageGap(sec,CFG.industry);
     const stxt=sec.series?('新浪净流入 · '+sec.day+' '+sec.first+(sec.first===sec.last?'':' 至 '+sec.last)+' · 覆盖 '+sec.n+'/'+sec.total+(sec.closed?' · 收盘快照':' · 延时快照')):flowStatusAt(now,lastT,sec.fresh);
     /* 数据源标注：非交易时段走 Choice 时**必须把数据日期带出来** ——
        否则用户会把上一交易日的收盘数据当成今天的。
@@ -2581,6 +2583,38 @@ async function refresh(){
   }finally{busy=false;}
 }
 /* ---------- 历史回看：服务端每日存档（服务器抓不到东财，改由浏览器回传；见 _choice_api.py） ---------- */
+/* 新浪缺项单列；东财同名概念仅作独立收盘参照，绝不加入新浪排名或画成分时。 */
+function sectorCoverageGap(sec,industry){
+  const box=document.getElementById('sectorCoverageGap');
+  if(!box)return;
+  box.replaceChildren();
+  box.hidden=true;
+  if(!industry||sec?.src!=='sina'||!Array.isArray(sec.list)||sec.total!==49||sec.list.length>=sec.total||
+    !/^20\d\d-\d\d-\d\d$/.test(sec.day)||sec.list.some(row=>row[0]==='new_stock'||row[1]==='次新股'))return;
+  box.hidden=false;
+  box.textContent='次新股暂无新浪行业分时，不计入本榜。';
+  if(!sec.closed||sec.last!=='15:00')return;
+  const button=document.createElement('button');
+  button.type='button';button.className='btn secondary';
+  button.textContent='查看东财同名概念收盘值';
+  const value=document.createElement('span');
+  value.setAttribute('aria-live','polite');
+  box.append(button,value);
+  button.onclick=async function(){
+    button.disabled=true;value.textContent=' 正在核对日期…';
+    try{
+      const res=await fetchT(histBase()+'/v1/em/sectors?type=concept',11000);
+      if(!res.ok)throw Error();
+      const j=await res.json();
+      if(!j.ok||j.src!=='em'||j.day!==sec.day||j.unit!=='CNY'||j.closed!==true||j.fresh!==false||!Array.isArray(j.list))throw Error();
+      const matches=j.list.filter(x=>x[0]==='BK0501'&&x[1]==='次新股'&&Number.isFinite(x[2]));
+      if(matches.length!==1)throw Error();
+      if(!value.isConnected)return;
+      value.textContent=' 东财概念 · 次新股（BK0501） · '+j.day+' 收盘主力净流入 '+(matches[0][2]/1e8).toFixed(2)+' 亿元 · 非实时，成分与统计口径可能不同';
+      button.hidden=true;
+    }catch(e){ value.textContent=' 同日东财收盘值暂不可用';button.disabled=false; }
+  };
+}
 function histBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 function histUpload(day,freshBy){
   if(day!==keepDay(new Date())||day==='2026-12-29')return; // 隔离已污染的浏览器归档，保留服务端采集
@@ -2637,10 +2671,11 @@ function histPaint(){
     b.onclick=function(){ const d=b.getAttribute('data-d'); if(d) histLoad(d); else histLive(); };
   });
 }
-function histLive(){ HIST.request=(HIST.request||0)+1; HIST.busy=false; HIST.cur=''; histPaint(); refresh(); }
+function histLive(){ sectorCoverageGap(null,false); HIST.request=(HIST.request||0)+1; HIST.busy=false; HIST.cur=''; histPaint(); refresh(); }
 function histLoad(day){
   if(HIST.busy||busy) return;
   preferDcRank=false;document.getElementById('dcRankBtn').textContent='东财主力榜';
+  sectorCoverageGap(null,false);
   HIST.busy=true; const request=HIST.request=(HIST.request||0)+1;
   const svg=document.getElementById('chartsvg');
   if(svg) svg.innerHTML='<div class="empty" style="padding:24px 0">读取 '+day+' 的存档…</div>';
@@ -2652,7 +2687,7 @@ function histLoad(day){
         const a=await res.json();
         if(a.ok&&a.src==='sina'&&a.closed&&a.day===day&&a.last==='15:00'&&Array.isArray(a.list)&&a.series){
           const items=a.list.filter(r=>typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Array.isArray(a.series[r[0]])&&a.series[r[0]].length>=35&&a.series[r[0]][a.series[r[0]].length-1][0]==='15:00'&&checkedFlow(a.series[r[0]],new Date(day+'T15:00:00'),false)).map(r=>[industry?'ind':'con',r[1],a.series[r[0]]]);
-          if(items.length>=a.total*.9)return {src:'sina',items};
+          if(items.length>=a.total*.9)return {src:'sina',items,coverage:a};
         }
       }catch(e){}
     }
@@ -2662,6 +2697,7 @@ function histLoad(day){
       if(request!==HIST.request)return; HIST.busy=false;
       if(day==='2026-12-29'&&j&&(!j.src||j.src==='browser')){ HIST.cur=day; histPaint(); document.getElementById('modTime').textContent='归档隔离 · '+day; document.getElementById('status').textContent='12月29日浏览器归档待核验，点实时返回'; if(svg)svg.textContent='该日浏览器回传数据存在跨日混入，已暂停展示'; const lb=document.getElementById('lb');if(lb)lb.textContent='';return; }
       if(!j||!j.items||!j.items.length){ if(svg) svg.innerHTML='<div class="empty" style="padding:24px 0">这一天没有存档</div>'; return; }
+      sectorCoverageGap(j.coverage,CFG.industry);
       HIST.cur=day; histPaint(); document.getElementById('modTime').textContent='历史回看 · '+day;
       const rows=[];
       j.items.forEach(function(it){
