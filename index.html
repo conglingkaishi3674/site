@@ -2639,6 +2639,45 @@ async function refresh(){
 }
 /* ---------- 历史回看：服务端每日存档（服务器抓不到东财，改由浏览器回传；见 _choice_api.py） ---------- */
 /* 新浪缺项单列；东财同名概念仅作独立收盘参照，绝不加入新浪排名或画成分时。 */
+function ipoMinuteRows(s){
+  const o=s?.ipoObservation;
+  if(s?.src!=='sina'||!s.closed||s.last!=='15:00'||!o||s.day!==o.day||o.source!=='sina-members'||
+    o.unit!=='CNY'||o.code!=='new_stock'||!Number.isInteger(o.members)||o.members<1||o.members>350||
+    !Array.isArray(o.points)||o.points.length!==240)return null;
+  for(let i=0;i<240;i++){
+    const a=o.points[i],m=571+i+(i>=120?90:0);
+    if(!Array.isArray(a)||a.length!==3||a[0]!==pad2(Math.floor(m/60))+':'+pad2(m%60)||
+       !Number.isFinite(a[1])||!Number.isInteger(a[2])||a[2]<=0||a[2]>o.members)return null;
+  }
+  return o;
+}
+function showIpoObservation(box,s){
+  const o=ipoMinuteRows(s);
+  if(!o)return;
+  const el=t=>document.createElement(t);
+  const pane=el('details'),title=el('summary'),hint=el('p'),value=el('output'),slider=el('input'),canvas=el('canvas');
+  const n=o.members, xs=o.points, all=xs.filter(a=>a[2]===n);
+  title.textContent='次新股 · 新浪逐股观察 · '+s.day+' · '+n+' 只';
+  title.style.cssText='color:var(--blue);font-weight:600;cursor:pointer';
+  pane.style.cssText='padding:12px 0;border-top:1px solid var(--line);margin-top:10px';
+  hint.textContent='按分钟汇总有记录个股的累计净流入。每分钟样本会变化，缺报不补值。240 分钟中有 '+all.length+' 分钟覆盖全部成分股。下图仅显示覆盖率，合计不参与行业排行。';
+  hint.className='panel-sub';
+  canvas.width=960;canvas.height=88;canvas.style.cssText='display:block;width:100%;height:48px;margin-top:10px';
+  canvas.setAttribute('aria-label','次新股逐分钟覆盖率，绿色为全覆盖，蓝色为部分覆盖');
+  slider.type='range';slider.min='0';slider.max='239';slider.step='1';slider.value='239';
+  slider.style.cssText='width:100%;margin:6px 0;accent-color:var(--blue)';
+  slider.setAttribute('aria-label','次新股观察分钟');
+  value.setAttribute('aria-live','polite');
+  const read=()=>{
+    const k=Number(slider.value),[t,v,c]=xs[k];
+    value.textContent=t+'　有记录 '+c+'/'+n+' 只　样本合计 '+(v/1e8).toFixed(3)+' 亿元'+(c===n?' · 全覆盖':' · 部分覆盖');
+    const g=canvas.getContext('2d');if(!g)return;
+    g.clearRect(0,0,960,88);
+    xs.forEach((r,i)=>{const h=Math.round(86*r[2]/n);g.fillStyle=i===k?'#ffbf68':r[2]===n?'#38d0c3':'#5fa8ff';g.fillRect(i*4,88-h,3,h);});
+  };
+  slider.oninput=read;
+  pane.append(title,hint,value,canvas,slider);box.append(pane);read();
+}
 function sectorCoverageGap(sec,industry){
   const box=document.getElementById('sectorCoverageGap');
   if(!box)return;
@@ -2663,6 +2702,7 @@ function sectorCoverageGap(sec,industry){
     chart.onclick=()=>panel.dispatchEvent(new CustomEvent('open-ipo-archive',{detail:sec.day}));
     box.append(chart);
   }
+  showIpoObservation(box,sec);
   button.onclick=async function(){
     button.disabled=true;value.textContent=' 正在核对日期…';
     try{
