@@ -2075,11 +2075,11 @@ function fetchT(url,ms,opt){
 let latestFlowGroup='';
 async function fetchAllSectors(industry){
   const when=new Date();
-  if(isTradingDay(when)&&when.getHours()*60+when.getMinutes()>=570&&when.getHours()*60+when.getMinutes()<905){
+  if(isTradingDay(when)&&when.getHours()*60+when.getMinutes()>=570){
     try{
       const res=await fetchT(histBase()+'/v1/choice/liveflow?chart=1&type='+(industry?'industry':'concept'),9500);
       const data=await res.json();
-      if(data.ok&&data.src==='sina'&&data.fresh&&data.day===keepDay(when)&&Array.isArray(data.list)&&data.n===data.list.length&&data.n>=Math.max(industry?35:120,data.total*0.9)&&data.series&&data.list.every(r=>/^(gn_|new_)[A-Za-z0-9_]+$/.test(r[0])&&typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Number.isFinite(r[2]))&&[data.first,data.last].every(t=>/^[0-9]{2}:[0-9]{2}$/.test(t)&&checkedFlow([[t,0]],new Date(),false))&&Date.now()-data.at<610000&&Date.now()-data.at>=-60000){
+      if(data.ok&&data.src==='sina'&&(data.fresh||data.closed===true&&data.last==='15:00'&&data.first===data.last)&&data.day===keepDay(when)&&Array.isArray(data.list)&&data.n===data.list.length&&data.n>=Math.max(industry?35:120,data.total*0.9)&&data.series&&data.list.every(r=>/^(gn_|new_)[A-Za-z0-9_]+$/.test(r[0])&&typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Number.isFinite(r[2]))&&[data.first,data.last].every(t=>/^[0-9]{2}:[0-9]{2}$/.test(t)&&checkedFlow([[t,0]],new Date(),false))&&(data.closed||Date.now()-data.at<610000)&&Date.now()-data.at>=-60000){
         SEC_SRC='sina';return data;
       }
     }catch(e){}
@@ -2483,7 +2483,7 @@ async function refresh(){
     let heldUsed="";
     const freshBy={};
     for(const [n,s,c] of got){
-      if(sec.fresh&&checkedFlow(s,now,false)){ seriesList.push([n,s,s[s.length-1][1],c]); if(!useSina) freshBy[n]=s; continue; }
+      if((sec.fresh||sec.closed)&&checkedFlow(s,now,false)){ seriesList.push([n,s,s[s.length-1][1],c]); if(!useSina) freshBy[n]=s; continue; }
       /* 分时拿不到（非交易时段 / 上游挂掉 / 被限流）⇒ **绝不能把这个板块丢掉**。
          当日累计净流入在 curr 里已经有了（来自板块列表的同一次请求），用它顶上：
          列表、卡片、排名照常出值，只是这一条不画曲线。
@@ -2546,14 +2546,14 @@ async function refresh(){
     document.getElementById("cardBreadth").textContent=nin+" / "+nout;
     document.getElementById("cardBreadthMeta").textContent=`净流入 ${nin} · 净流出 ${nout}（共 ${nin+nout} 板块）`;
 
-    const stxt=sec.series?('新浪净流入 · '+sec.day+' '+sec.first+(sec.first===sec.last?'':' 至 '+sec.last)+' · 覆盖 '+sec.n+'/'+sec.total+' · 延时快照'):flowStatusAt(now,lastT,sec.fresh);
+    const stxt=sec.series?('新浪净流入 · '+sec.day+' '+sec.first+(sec.first===sec.last?'':' 至 '+sec.last)+' · 覆盖 '+sec.n+'/'+sec.total+(sec.closed?' · 收盘快照':' · 延时快照')):flowStatusAt(now,lastT,sec.fresh);
     /* 数据源标注：非交易时段走 Choice 时**必须把数据日期带出来** ——
        否则用户会把上一交易日的收盘数据当成今天的。
        （Choice 的 Dates 返回的是「查询日」而不是数据实际日期，不能拿它来显示。） */
     let note=(sec.src==='choice')
       ? ('Choice 快照 · '+(sec.day||'最近收盘')+' 收盘')
       : (({sina:'新浪',relay:'东财中转',direct:'东财直连',cache:'缓存'})[sec.src]||sec.src);
-    if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN'):'缓存时间未知')+' · 非实时';
+    if(sec.closed) note='新浪 '+sec.day+' 收盘 · 非实时';else if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN'):'缓存时间未知')+' · 非实时';
     document.getElementById("status").textContent=stxt+' · '+note;
     document.getElementById("kindBadge") && (document.getElementById("kindBadge").textContent=kind+"板块");
     document.getElementById("updated").textContent=now.toLocaleTimeString("zh-CN");
@@ -2628,8 +2628,20 @@ function histLoad(day){
   HIST.busy=true; const request=HIST.request=(HIST.request||0)+1;
   const svg=document.getElementById('chartsvg');
   if(svg) svg.innerHTML='<div class="empty" style="padding:24px 0">读取 '+day+' 的存档…</div>';
-  fetchT(histBase()+'/v1/choice/flowhist?day='+day,15000)
-    .then(function(r){ return r.json(); })
+  (async function(){
+    const industry=CFG.industry;
+    if(day>='2026-12-29'){
+      try{
+        const res=await fetchT(histBase()+'/v1/choice/liveflow?type='+(industry?'industry':'concept')+'&archive='+encodeURIComponent(day),10000);
+        const a=await res.json();
+        if(a.ok&&a.src==='sina'&&a.closed&&a.day===day&&a.last==='15:00'&&Array.isArray(a.list)&&a.series){
+          const items=a.list.filter(r=>typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Array.isArray(a.series[r[0]])&&a.series[r[0]].length>=35&&a.series[r[0]][a.series[r[0]].length-1][0]==='15:00'&&checkedFlow(a.series[r[0]],new Date(day+'T15:00:00'),false)).map(r=>[industry?'ind':'con',r[1],a.series[r[0]]]);
+          if(items.length>=a.total*.9)return {src:'sina',items};
+        }
+      }catch(e){}
+    }
+    return (await fetchT(histBase()+'/v1/choice/flowhist?day='+day,15000)).json();
+  })()
     .then(function(j){
       if(request!==HIST.request)return; HIST.busy=false;
       if(day==='2026-12-29'&&j&&(!j.src||j.src==='browser')){ HIST.cur=day; histPaint(); document.getElementById('modTime').textContent='归档隔离 · '+day; document.getElementById('status').textContent='12月29日浏览器归档待核验，点实时返回'; if(svg)svg.textContent='该日浏览器回传数据存在跨日混入，已暂停展示'; const lb=document.getElementById('lb');if(lb)lb.textContent='';return; }
@@ -2637,19 +2649,19 @@ function histLoad(day){
       HIST.cur=day; histPaint(); document.getElementById('modTime').textContent='历史回看 · '+day;
       const rows=[];
       j.items.forEach(function(it){
-        const ser=it[2]||[]; if(!ser.length||(day===keepDay(new Date())&&!checkedFlow(ser,new Date(),false))) return;
+        if(it[0]!== (CFG.industry?'ind':'con')||typeof it[1]!=='string'||/[<>"&]/.test(it[1]))return; const ser=it[2]||[]; if(!ser.length||(day===keepDay(new Date())&&!checkedFlow(ser,new Date(),false))) return;
         rows.push([it[1],ser,ser[ser.length-1][1],'']);
       });
       rows.sort(function(a,b){ return b[2]-a[2]; });
       const kind=CFG.industry?'行业':'概念';
-      if(svg) svg.innerHTML=renderSVG(rows,kind+'板块 主力资金净流入（累计·亿元）  '+day+' 存档');
+      if(svg) svg.innerHTML=renderSVG(rows,kind+(j.src==='sina'?'板块 新浪净流入':'板块 主力资金净流入')+'（累计·亿元）  '+day+' 存档');
       const lin=rows.filter(function(r){return r[2]>=0;}).slice(0,CFG.top);
       const lout=rows.filter(function(r){return r[2]<0;}).slice(-CFG.top).reverse();
       let h='';
       lin.forEach(function(r){ h+='<tr><td>▲ '+r[0]+'</td><td class="v in">'+fmt(r[2])+'</td><td class="x"></td></tr>'; });
       lout.forEach(function(r){ h+='<tr><td>▼ '+r[0]+'</td><td class="v out">'+fmt(r[2])+'</td><td class="x"></td></tr>'; });
       const lb=document.getElementById('lb'); if(lb) lb.innerHTML=h||'<tr><td class="empty">—</td></tr>';
-      const st=document.getElementById('status'); if(st) st.textContent='📅 历史回看 '+day+'（非实时，点「● 实时」回来）';
+      const st=document.getElementById('status'); if(st) st.textContent='📅 历史回看 '+day+(j.src==='sina'?' · 新浪净流入 · 15:00':'')+'（非实时，点「● 实时」回来）';
     })
     .catch(function(){ if(request!==HIST.request)return; HIST.busy=false; const s2=document.getElementById('chartsvg'); if(s2) s2.innerHTML='<div class="empty" style="padding:24px 0">存档读取失败</div>'; });
 }
@@ -2667,7 +2679,7 @@ document.querySelectorAll(".tab-btn").forEach(b=>b.onclick=()=>{
   b.classList.add("active");document.getElementById("sec-"+b.dataset.tab).classList.add("active");
   onTabActivate(b.dataset.tab);
 });
-document.getElementById("kindBtn").onclick=()=>{CFG.industry=!CFG.industry;HISTORY.length=0;refresh();};
+document.getElementById("kindBtn").onclick=()=>{if(HIST.busy||busy)return;CFG.industry=!CFG.industry;HISTORY.length=0;if(HIST.cur)histLoad(HIST.cur);else refresh();};
 /* ↻ 手动刷新 = 全量刷新：所有模块各刷一遍，且「下次刷新」倒计时重置。
    旧行为只刷当前模块、倒计时也不动——非资金流页时 nextAt 停在过期值，看着像坏了。 */
 document.getElementById("refreshBtn").onclick=()=>{
