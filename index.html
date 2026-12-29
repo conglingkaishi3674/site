@@ -2437,7 +2437,7 @@ function money(v){                               // 元 → 亿/万
   return v.toFixed(0);
 }
 async function refresh(){
-  if(HIST.cur) return;              /* 正在看历史回看 → 自动刷新跳过（点「● 实时」才回来） */
+  if(HIST.cur||HIST.busy) return;              /* 正在看历史回看 → 自动刷新跳过（点「● 实时」才回来） */
   if(!_histBound){ _histBound=true; const hb=document.getElementById("histBtn"); if(hb) hb.onclick=histToggle; }
   if(busy)return;busy=true;
   lastFlowOk=Date.now();
@@ -2452,6 +2452,7 @@ async function refresh(){
           sec={src:'choice',day:data.day,at:data.at||0,list,fresh:false};
       }catch(e){}
     }
+    if(HIST.cur||HIST.busy)return;
     if(!sec.list){ for(const id of ['lb','chartsvg','anom','cardIn','cardOut','cardInMeta','cardOutMeta','cardAnom','cardAnomMeta','cardBreadth','cardBreadthMeta','lastt','updated','modTime']){const el=document.getElementById(id);if(el)el.textContent='暂无可核验数据';} HISTORY.length=0;throw sec.err||new Error('无可核验的板块数据');}
     const sectors=sec.list;
     /* 板块名单来自哪套代码体系，分时就得跟着走同一套（BK**** 与 new_、gn_ 前缀不通用） */
@@ -2461,6 +2462,7 @@ async function refresh(){
     const picked=selectSectors(sectors,CFG.top);
     const got=!sec.fresh||sec.src==="choice"?picked.map(([c,n])=>[n,null,c]):await Promise.all(picked.map(([c,n])=>fetchIntraday(c,useSina).then(s=>[n,s,c]).catch(()=>[n,null,c])));
     const now=new Date();
+    if(HIST.cur||HIST.busy)return;
     const seriesList=[];
     /* 非交易时段（周末 / 次日开盘前）分时通常拿不到 → 用「留存」的最近一份顶上：
        榜单/卡片照旧用当日累计值（curr），只有曲线用留存的，标题会标注留存日期。
@@ -2546,6 +2548,7 @@ async function refresh(){
     document.getElementById("modTime").innerHTML=`${sec.fresh?"更新":"检查"} ${now.toLocaleTimeString("zh-CN")}<br>${sec.fresh?"截至 "+lastT+" · "+stxt:note}`;
     nextAt=Date.now()+flowIntervalSec()*1000;
   }catch(e){
+    if(HIST.cur||HIST.busy)return;
     document.getElementById("status").textContent="❌ 抓取失败："+e.message+"（中转与直连均未成功，稍后会自动重试）";
   }finally{busy=false;}
 }
@@ -2606,19 +2609,19 @@ function histPaint(){
     b.onclick=function(){ const d=b.getAttribute('data-d'); if(d) histLoad(d); else histLive(); };
   });
 }
-function histLive(){ HIST.cur=''; histPaint(); refresh(); }
+function histLive(){ HIST.request=(HIST.request||0)+1; HIST.busy=false; HIST.cur=''; histPaint(); refresh(); }
 function histLoad(day){
   if(HIST.busy) return;
-  HIST.busy=true;
+  HIST.busy=true; const request=HIST.request=(HIST.request||0)+1;
   const svg=document.getElementById('chartsvg');
   if(svg) svg.innerHTML='<div class="empty" style="padding:24px 0">读取 '+day+' 的存档…</div>';
   fetchT(histBase()+'/v1/choice/flowhist?day='+day,15000)
     .then(function(r){ return r.json(); })
     .then(function(j){
-      HIST.busy=false;
-      if(day==='2026-12-29'&&j&&(!j.src||j.src==='browser')){ HIST.cur=day; histPaint(); document.getElementById('status').textContent='12月29日浏览器归档待核验，点实时返回'; if(svg)svg.textContent='该日浏览器回传数据存在跨日混入，已暂停展示'; const lb=document.getElementById('lb');if(lb)lb.textContent='';return; }
+      if(request!==HIST.request)return; HIST.busy=false;
+      if(day==='2026-12-29'&&j&&(!j.src||j.src==='browser')){ HIST.cur=day; histPaint(); document.getElementById('modTime').textContent='归档隔离 · '+day; document.getElementById('status').textContent='12月29日浏览器归档待核验，点实时返回'; if(svg)svg.textContent='该日浏览器回传数据存在跨日混入，已暂停展示'; const lb=document.getElementById('lb');if(lb)lb.textContent='';return; }
       if(!j||!j.items||!j.items.length){ if(svg) svg.innerHTML='<div class="empty" style="padding:24px 0">这一天没有存档</div>'; return; }
-      HIST.cur=day; histPaint();
+      HIST.cur=day; histPaint(); document.getElementById('modTime').textContent='历史回看 · '+day;
       const rows=[];
       j.items.forEach(function(it){
         const ser=it[2]||[]; if(!ser.length||(day===keepDay(new Date())&&!checkedFlow(ser,new Date(),false))) return;
@@ -2635,7 +2638,7 @@ function histLoad(day){
       const lb=document.getElementById('lb'); if(lb) lb.innerHTML=h||'<tr><td class="empty">—</td></tr>';
       const st=document.getElementById('status'); if(st) st.textContent='📅 历史回看 '+day+'（非实时，点「● 实时」回来）';
     })
-    .catch(function(){ HIST.busy=false; const s2=document.getElementById('chartsvg'); if(s2) s2.innerHTML='<div class="empty" style="padding:24px 0">存档读取失败</div>'; });
+    .catch(function(){ if(request!==HIST.request)return; HIST.busy=false; const s2=document.getElementById('chartsvg'); if(s2) s2.innerHTML='<div class="empty" style="padding:24px 0">存档读取失败</div>'; });
 }
 function tick(){if(nextAt){let s=Math.max(0,Math.round((nextAt-Date.now())/1000));
   document.getElementById("countdown").textContent=Math.floor(s/60)+"分"+pad2(s%60)+"秒";
