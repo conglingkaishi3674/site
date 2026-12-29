@@ -2,6 +2,42 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
+<script>
+/* 按北京时间拆分行情日和交易时段。保持时间戳原值，避免异动窗口受访客时区或夏令时跳变影响。 */
+function chanceNowCN(ms=Date.now()){
+  const instant=new Date(ms), stamp=instant.getTime(), wall=new Date(stamp+28800000);
+  return {
+    getFullYear:()=>wall.getUTCFullYear(),getMonth:()=>wall.getUTCMonth(),getDate:()=>wall.getUTCDate(),
+    getDay:()=>wall.getUTCDay(),getHours:()=>wall.getUTCHours(),getMinutes:()=>wall.getUTCMinutes(),
+    getSeconds:()=>wall.getUTCSeconds(),getTime:()=>stamp,valueOf:()=>stamp,
+    toLocaleTimeString:(locale,options)=>instant.toLocaleTimeString(locale,{...options,timeZone:'Asia/Shanghai',hour12:false})
+  };
+}
+/* 仅复用当前导航对应的一次首屏请求。日盘内不预取，不写行情缓存。 */
+var initialCloseRequest=null;
+async function takeFirstFlow(url){
+  const req=initialCloseRequest;
+  if(!req||req.url!==url)return null;
+  initialCloseRequest=null;
+  return Date.now()-req.at<30000?await req.body:null;
+}
+(function(){
+  try{
+    if(!/^https?:$/.test(location.protocol))return;
+    const now=chanceNowCN(), h=now.getHours()*60+now.getMinutes();
+    const snapshot=h<570||now.getDay()===0||now.getDay()===6;
+    const base=('https://api.'+'conglingkaishi3674.com');
+    if(!snapshot&&h<915){
+      const link=document.createElement('link');link.rel='preconnect';link.crossOrigin='anonymous';link.href=base;
+      document.head.appendChild(link);return;
+    }
+    const url=base+(snapshot?'/v1/choice/snapshot/flow':'/v1/choice/liveflow?chart=1&type=concept');
+    const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),9500);
+    initialCloseRequest={url,at:Date.now(),body:fetch(url,{signal:ctl.signal,cache:'no-store',credentials:'omit'})
+      .then(r=>r.ok?r.json():null).catch(()=>null).finally(()=>clearTimeout(timer))};
+  }catch(e){}
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>盘中信息台 · 统一看盘面板</title>
 <link rel="manifest" href="/manifest.json">
@@ -1165,18 +1201,6 @@
 </head>
 <body>
 <script>
-/* 收盘概念榜和余下 HTML 同时下载。仅复用本次打开页面的同一请求，不保存跨次行情。 */
-var initialCloseRequest=null;
-(function(){
-  try{
-    const now=new Date(), h=now.getHours()*60+now.getMinutes();
-    if(!/^https?:$/.test(location.protocol)||h<915||now.getDay()===0||now.getDay()===6)return;
-    const url=('https://api.'+'conglingkaishi3674.com')+'/v1/choice/liveflow?chart=1&type=concept';
-    const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),9500);
-    initialCloseRequest={url,at:Date.now(),body:fetch(url,{signal:ctl.signal,cache:'no-store',credentials:'omit'})
-      .then(r=>r.ok?r.json():null).catch(()=>null).finally(()=>clearTimeout(timer))};
-  }catch(e){}
-})();
 /* PWA 环境检测：统一给 body 加 .pwa-mode 类，驱动底部导航 CSS。
    放在 body 最前，避免渲染时先闪一下顶部导航再切底部。
    ⚠ iOS 的 display-mode 有坑（WebKit bug 264218）：manifest 写 standalone，
@@ -2106,24 +2130,19 @@ let latestFlowGroup='', preferDcRank=false;
 async function dcRank(industry){
   const r=await fetchT(histBase()+'/v1/em/sectors?type='+(industry?'industry':'concept'),11000);
   const a=await r.json();
-  const daily=a.closed===true&&a.src==='em'&&a.fresh===false&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(a.day)&&a.day<=keepDay(new Date());
+  const daily=a.closed===true&&a.src==='em'&&a.fresh===false&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(a.day)&&a.day<=keepDay(chanceNowCN());
   if(!r.ok||!a.ok||(!daily&&!a.fresh)||!Array.isArray(a.list)||a.list.length<(industry?80:150)||!a.list.every(x=>/^BK[0-9]{4,6}$/.test(x[0])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1])&&Number.isFinite(x[2])))throw new Error('东财榜单暂不可用');
   return {src:'dc',day:daily?a.day:'',list:a.list,at:a.at||0,fresh:!daily,rankOnly:true};
 }
 async function fetchAllSectors(industry){
-  const when=new Date();
+  const when=chanceNowCN();
   if(isTradingDay(when)&&when.getHours()*60+when.getMinutes()>=570){
     try{
       const url=histBase()+'/v1/choice/liveflow?chart=1&type='+(industry?'industry':'concept');
-      const early=initialCloseRequest;
-      initialCloseRequest=null;
-      let data=null;
-      if(early&&url===early.url&&Date.now()-early.at<30000){
-        const j=await early.body;
-        if(j?.ok&&j.src==='sina'&&j.closed===true&&j.fresh===false&&j.day===keepDay(when))data=j;
-      }
+      let data=await takeFirstFlow(url);
+      if(!(data?.ok&&data.src==='sina'&&data.closed===true&&data.fresh===false&&data.day===keepDay(when)))data=null;
       if(!data)data=await (await fetchT(url,9500)).json();
-      if(data.ok&&data.src==='sina'&&(data.fresh||data.closed===true&&data.last==='15:00'&&data.first===data.last)&&data.day===keepDay(when)&&Array.isArray(data.list)&&data.n===data.list.length&&data.n>=Math.max(industry?35:120,data.total*0.9)&&data.series&&data.list.every(r=>/^(gn_|new_)[A-Za-z0-9_]+$/.test(r[0])&&typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Number.isFinite(r[2]))&&[data.first,data.last].every(t=>/^[0-9]{2}:[0-9]{2}$/.test(t)&&checkedFlow([[t,0]],new Date(),false))&&(data.closed||Date.now()-data.at<610000)&&Date.now()-data.at>=-60000){
+      if(data.ok&&data.src==='sina'&&(data.fresh||data.closed===true&&data.last==='15:00'&&data.first===data.last)&&data.day===keepDay(when)&&Array.isArray(data.list)&&data.n===data.list.length&&data.n>=Math.max(industry?35:120,data.total*0.9)&&data.series&&data.list.every(r=>/^(gn_|new_)[A-Za-z0-9_]+$/.test(r[0])&&typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Number.isFinite(r[2]))&&[data.first,data.last].every(t=>/^[0-9]{2}:[0-9]{2}$/.test(t)&&checkedFlow([[t,0]],chanceNowCN(),false))&&(data.closed||Date.now()-data.at<610000)&&Date.now()-data.at>=-60000){
         SEC_SRC='sina';return data;
       }
     }catch(e){}
@@ -2137,13 +2156,14 @@ async function fetchAllSectors(industry){
      前端只是读现成的，毫秒级、且完全不依赖那些会被限流的免费源。
      口径说明：Choice 的 NETINFLOWSUM 与东财 f62「主力净流入」同源，
      所以下面所有 `SEC_SRC==='sina'` 的判断都会走 else（= 东财口径），文案无需改动。 */
-  if(typeof tradingNow==='function' && !tradingNow(new Date())){
+  if(typeof tradingNow==='function' && !tradingNow(chanceNowCN())){
     try{
-      const r=await fetchT(base+'/v1/choice/snapshot/flow',10000);
-      const j=await r.json();
+      const url=base+'/v1/choice/snapshot/flow';
+      const first=await takeFirstFlow(url);
+      const j=first?.ok!==false&&Array.isArray(first?.items)&&first.items.length?first:await (await fetchT(url,10000)).json();
       const want=industry?'industry':'concept';
-      const items=(j&&j.items)||[];
-      const list=items.filter(function(x){return x&&x[2]===want;})
+      const items=(!j||j.ok===false||!Array.isArray(j.items)||!/^20\d\d-\d\d-\d\d$/.test(j.day)||j.day>keepDay(chanceNowCN()))?[]:j.items;
+      const list=items.filter(function(x){return Array.isArray(x)&&x[2]===want&&Number.isFinite(x[3])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1]);})
                       .map(function(x){return [x[0],x[1],x[3]];})
                       .sort(function(a,b){return b[2]-a[2];});
       /* 阈值要按板块总数的实际情况定：概念类有 490+ 个，取到 20 个以上才算「像样的快照」；
@@ -2246,7 +2266,7 @@ function checkedFlow(points,now,dated){
 }
 function parseFflow(kl){
   const raw=kl.map(line=>{const p=line.split(',');return [p[0],p[1]&&p[1].trim()?Number(p[1])/1e8:NaN]});
-  if(!checkedFlow(raw,new Date(),true))return [];
+  if(!checkedFlow(raw,chanceNowCN(),true))return [];
   return raw.map(([t,v])=>[t.slice(11,16),v]);
 }
 
@@ -2270,7 +2290,7 @@ async function fetchIntraday(code,useSina){
     try{
       const r=await fetchT(base+'/v1/sina/flow?code='+encodeURIComponent(code),8000);
       const j=await r.json();
-      if(j&&j.ok&&j.fresh!==false&&(!j.day||j.day===keepDay(new Date()))&&checkedFlow(j.klines,new Date(),false)) return j.klines;
+      if(j&&j.ok&&j.fresh!==false&&(!j.day||j.day===keepDay(chanceNowCN()))&&checkedFlow(j.klines,chanceNowCN(),false)) return j.klines;
     }catch(e){} return [];
   }
   /* ② 东财中转（兜底；其分钟资金流当前恒为空，留作上游恢复后自动接回） */
@@ -2401,12 +2421,12 @@ function isTradingDay(d){
 function calibCalendar(){
   try{
     var s=document.createElement("script");
-    s.src="https://qt.gtimg.cn/q=sh000001&r="+(+new Date());
+    s.src="https://qt.gtimg.cn/q=sh000001&r="+Date.now();
     s.onload=function(){
       try{
         var v=(window.v_sh000001||"").split("~");
         var qd=v[30]?String(v[30]).slice(0,8):"";            // 报价所属交易日 yyyymmdd
-        var now=new Date();
+        var now=chanceNowCN();
         var td=now.getFullYear()+pad2(now.getMonth()+1)+pad2(now.getDate());
         var mins=now.getHours()*60+now.getMinutes();
         CALIB.noTrade=(now.getFullYear()!==2026)&&(now.getDay()>=1&&now.getDay()<=5)
@@ -2448,7 +2468,7 @@ let lastFlowOk=0;   // 上次板块资金流抓取发起时刻，供后台保活
    非交易日（周末/长假）数据**完全不会变**，再拉就是白打上游配额 → 拉长到 30 分钟：
    既不每 5 分钟打一次注定失败的请求，又能在「假期结束 / 数据补发」后自动接上新数据。 */
 function flowIntervalSec(){
-  const d=new Date();
+  const d=chanceNowCN();
   if(!isTradingDay(d)) return 1800;
   return tradingNow(d) ? 60 : 300;
 }
@@ -2502,11 +2522,11 @@ async function refresh(){
   try{
     let sec=await (preferDcRank?dcRank(CFG.industry):fetchAllSectors(CFG.industry)).catch(e=>({fresh:false,err:e}));
     if(preferDcRank&&!sec.list){preferDcRank=false;document.getElementById('dcRankBtn').textContent='东财主力榜';sec=await fetchAllSectors(CFG.industry).catch(e=>({fresh:false,err:e}));}
-    if(!sec.rankOnly&&!sec.fresh && tradingNow(new Date())){
+    if(!sec.rankOnly&&!sec.fresh && tradingNow(chanceNowCN())){
       try{
         const data=await (await fetchT(histBase()+'/v1/choice/snapshot/flow',6500)).json();
         const list=(data.items||[]).filter(x=>x&&x[2]===(CFG.industry?'industry':'concept')&&Number.isFinite(x[3])).map(x=>[x[0],x[1],x[3]]).sort((a,b)=>b[2]-a[2]);
-        if(/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(data.day)&&data.day<keepDay(new Date())&&list.length>=(CFG.industry?8:20))
+        if(/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(data.day)&&data.day<keepDay(chanceNowCN())&&list.length>=(CFG.industry?8:20))
           sec={src:'choice',day:data.day,at:data.at||0,list,fresh:false};
       }catch(e){}
     }
@@ -2520,7 +2540,7 @@ async function refresh(){
     for(const [c,n,v] of sectors){if(accept(n)){const yi=v/1e8;curr[c]=[cleanName(n),yi];if(yi>=0)nin++;else nout++;}}
     const picked=selectSectors(sectors,CFG.top);
     const got=sec.rankOnly?picked.map(([c,n])=>[n,null,c]):sec.series?picked.map(([c,n])=>[n,sec.series[c]||null,c]):!sec.fresh||sec.src==="choice"?picked.map(([c,n])=>[n,null,c]):await Promise.all(picked.map(([c,n])=>fetchIntraday(c,useSina).then(s=>[n,s,c]).catch(()=>[n,null,c])));
-    const now=new Date();
+    const now=chanceNowCN();
     if(HIST.cur||HIST.busy)return;
     const seriesList=[];
     /* 非交易时段（周末 / 次日开盘前）分时通常拿不到 → 用「留存」的最近一份顶上：
@@ -2605,7 +2625,7 @@ async function refresh(){
     let note=(sec.src==='choice')
       ? ('Choice 快照 · '+(sec.day||'最近收盘')+' 收盘')
       : (({sina:'新浪',relay:'东财中转',direct:'东财直连',cache:'缓存'})[sec.src]||sec.src);
-    if(sec.rankOnly) note=sec.day?('东财主力净流入 · '+sec.day+' 收盘 · 非实时'):('东财主力净流入 · '+sec.list.length+' 个板块');else if(sec.closed) note='新浪 '+sec.day+' 收盘 · 非实时';else if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN'):'缓存时间未知')+' · 非实时';
+    if(sec.rankOnly) note=sec.day?('东财主力净流入 · '+sec.day+' 收盘 · 非实时'):('东财主力净流入 · '+sec.list.length+' 个板块');else if(sec.closed) note='新浪 '+sec.day+' 收盘 · 非实时';else if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'缓存时间未知')+' · 非实时';
     document.getElementById("status").textContent=sec.rankOnly?note:sec.series?stxt+(sec.closed?' · 非实时':''):stxt+' · '+note;
     document.getElementById("kindBadge") && (document.getElementById("kindBadge").textContent=kind+"板块");
     document.getElementById("updated").textContent=now.toLocaleTimeString("zh-CN");
@@ -2627,7 +2647,7 @@ function sectorCoverageGap(sec,industry){
   if(!industry||sec?.src!=='sina'||!Array.isArray(sec.list)||sec.total!==49||sec.list.length>=sec.total||
     !/^20\d\d-\d\d-\d\d$/.test(sec.day)||sec.list.some(row=>row[0]==='new_stock'||row[1]==='次新股'))return;
   box.hidden=false;
-  box.textContent='次新股暂无新浪行业分时，不计入本榜。';
+  box.textContent='新浪行业分时覆盖 '+sec.list.length+'/'+sec.total+'。次新股缺少同口径数据，不参与排行。';
   if(!sec.closed||sec.last!=='15:00')return;
   const button=document.createElement('button');
   button.type='button';button.className='btn secondary';
@@ -2635,6 +2655,14 @@ function sectorCoverageGap(sec,industry){
   const value=document.createElement('span');
   value.setAttribute('aria-live','polite');
   box.append(button,value);
+  const panel=document.getElementById('emMinuteReview');
+  if(panel&&sec.day>='2026-12-29'&&sec.day<=keepDay(chanceNowCN())){
+    const chart=document.createElement('button');
+    chart.type='button';chart.className='btn secondary';chart.style.marginLeft='6px';
+    chart.textContent='单独看东财次新股分时';
+    chart.onclick=()=>panel.dispatchEvent(new CustomEvent('open-ipo-archive',{detail:sec.day}));
+    box.append(chart);
+  }
   button.onclick=async function(){
     button.disabled=true;value.textContent=' 正在核对日期…';
     try{
@@ -2716,9 +2744,22 @@ function emReviewCode(s,byCode){
     }
     box.replaceChildren(frag);
   }
+  let linkedOpen=false;
+  panel.addEventListener('open-ipo-archive',e=>{
+    const d=e.detail;
+    date.max=keepDay(chanceNowCN());
+    if(typeof d!=='string'||!/^20\d\d-\d\d-\d\d$/.test(d)||d<date.min||d>date.max)return;
+    linkedOpen=!panel.open;panel.open=true;
+    date.value=d;code.value='BK0501';
+    if(!ready)ready=names();
+    list();
+    el('Form').requestSubmit();
+    panel.scrollIntoView({block:'start'});
+  });
   panel.ontoggle=()=>{
-    if(!panel.open)return;
-    date.max=keepDay(new Date());
+    if(!panel.open){linkedOpen=false;return;}
+    if(linkedOpen){linkedOpen=false;return;}
+    date.max=keepDay(chanceNowCN());
     if(!date.value)date.value=HIST.cur||date.max;
     if(!ready)ready=names();
     if(!graph.firstChild)list();
@@ -2737,11 +2778,11 @@ function emReviewCode(s,byCode){
     if(seq!==selection||date.value!==d||code.value!==v)return;
     const points=emReviewPoints(j,d,c);
     if(!points){msg.textContent=d+' '+c+' 暂未取得完整的同日东财分时。';return;}
-    const name=byCode.get(c)||c,amount=points[239][1];
+    const name=byCode.get(c)||(c==='BK0501'?'次新股':c),amount=points[239][1];
     const saved=LASTCHART;
     try{graph.innerHTML=renderSVG([[name,points,amount,c]],d+' · '+c+' 主力净流入（亿元）');}
     finally{LASTCHART=saved;}
-    msg.textContent=d+' · '+(name===c?'':name+' · ')+c+' · 240/240 分钟 · 15:00 收盘 '+amount.toFixed(2)+' 亿元 · 非实时';
+    msg.textContent=d+' · 东财'+(name===c?'':name+' · ')+c+' · 240/240 分钟 · 15:00 收盘 '+amount.toFixed(2)+' 亿元 · 非实时';
     slider.value='239';slider.oninput=()=>{
       const [time,value]=points[Number(slider.value)];
       el('Value').textContent=time+'　'+value.toFixed(3)+' 亿元';
@@ -2752,7 +2793,7 @@ function emReviewCode(s,byCode){
 
 function histBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
 function histUpload(day,freshBy){
-  if(day!==keepDay(new Date())||day==='2026-12-29')return; // 隔离已污染的浏览器归档，保留服务端采集
+  if(day!==keepDay(chanceNowCN())||day==='2026-12-29')return; // 隔离已污染的浏览器归档，保留服务端采集
   /* ⚠⚠ 2026-10-12 修（用户提过两次「14:57~14:59 记录一下当天的」）：
      原来这里是「**每个设备每天只传一次**」(`if(last===day) return`) —— 那是个设计错误。
      早上打开页面就占了当天的名额，而那一刻只有几分钟的分时；当天再打开**也不会更新**，
@@ -2765,7 +2806,7 @@ function histUpload(day,freshBy){
   let total=0;
   Object.keys(freshBy).forEach(function(nm){
     const ser=freshBy[nm];
-    if(!checkedFlow(ser,new Date(),false)) return; if(Array.isArray(ser)) total+=ser.length;
+    if(!checkedFlow(ser,chanceNowCN(),false)) return; if(Array.isArray(ser)) total+=ser.length;
     items.push([CFG.industry?'ind':'con',nm,ser]);
   });
   if(items.length<2||!total) return;
@@ -2821,7 +2862,7 @@ function histLoad(day){
         const res=await fetchT(histBase()+'/v1/choice/liveflow?type='+(industry?'industry':'concept')+'&archive='+encodeURIComponent(day),10000);
         const a=await res.json();
         if(a.ok&&a.src==='sina'&&a.closed&&a.day===day&&a.last==='15:00'&&Array.isArray(a.list)&&a.series){
-          const items=a.list.filter(r=>typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Array.isArray(a.series[r[0]])&&a.series[r[0]].length>=35&&a.series[r[0]][a.series[r[0]].length-1][0]==='15:00'&&checkedFlow(a.series[r[0]],new Date(day+'T15:00:00'),false)).map(r=>[industry?'ind':'con',r[1],a.series[r[0]]]);
+          const items=a.list.filter(r=>typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Array.isArray(a.series[r[0]])&&a.series[r[0]].length>=35&&a.series[r[0]][a.series[r[0]].length-1][0]==='15:00'&&checkedFlow(a.series[r[0]],chanceNowCN(day+'T15:00:00+08:00'),false)).map(r=>[industry?'ind':'con',r[1],a.series[r[0]]]);
           if(items.length>=a.total*.9)return {src:'sina',items,coverage:a};
         }
       }catch(e){}
@@ -2836,7 +2877,7 @@ function histLoad(day){
       HIST.cur=day; histPaint(); document.getElementById('modTime').textContent='历史回看 · '+day;
       const rows=[];
       j.items.forEach(function(it){
-        if(it[0]!== (CFG.industry?'ind':'con')||typeof it[1]!=='string'||/[<>"&]/.test(it[1]))return; const ser=it[2]||[]; if(!ser.length||(day===keepDay(new Date())&&!checkedFlow(ser,new Date(),false))) return;
+        if(it[0]!== (CFG.industry?'ind':'con')||typeof it[1]!=='string'||/[<>"&]/.test(it[1]))return; const ser=it[2]||[]; if(!ser.length||(day===keepDay(chanceNowCN())&&!checkedFlow(ser,chanceNowCN(),false))) return;
         rows.push([it[1],ser,ser[ser.length-1][1],'']);
       });
       rows.sort(function(a,b){ return b[2]-a[2]; });
@@ -3663,7 +3704,7 @@ function afterLayoutChange(){
   const $=id=>document.getElementById(id);
   const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   const pad=n=>String(n).padStart(2,"0");
-  const hhmm=ts=>{ const d=new Date(ts); return pad(d.getHours())+":"+pad(d.getMinutes()); };
+  const hhmm=ts=>{ const d=chanceNowCN(ts); return pad(d.getHours())+":"+pad(d.getMinutes()); };
   const dayStr=ts=>new Date(ts+8*3600*1000).toISOString().slice(0,10);
   const todayStr=()=>dayStr(Date.now());
 
@@ -3953,11 +3994,12 @@ function afterLayoutChange(){
   const el=document.getElementById("todayDate"); if(!el) return;
   const WK=["日","一","二","三","四","五","六"];
   const paint=()=>{
-    const d=new Date();
-    el.textContent=d.getFullYear()+" 年 "+(d.getMonth()+1)+" 月 "+d.getDate()+" 日 · 星期"+WK[d.getDay()];
+    const d=chanceNowCN();
+    el.textContent=d.getFullYear()+" 年 "+(d.getMonth()+1)+" 月 "+d.getDate()+" 日 · 星期"+WK[d.getDay()]+" · 北京时间";
   };
   paint();
-  setInterval(()=>{ const d=new Date(); if(d.getHours()===0&&d.getMinutes()===0) paint(); },60*1000);
+  setInterval(paint,60*1000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)paint();});
 })();
 
 function dispatchRefresh(){
@@ -4237,7 +4279,7 @@ async function newsLoad(force){
       if(j.paid===false&&SUB.ok) subMe();
       if(hint) hint.textContent='服务端共 '+j.total+' 条'+(j.latest?(' · 最新 '+j.latest.slice(5,16).replace('T',' ')):'');
     }
-    if(tm) tm.textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    if(tm) tm.textContent=chanceNowCN().toLocaleTimeString('zh-CN',{hour12:false});
   }catch(e){
     box.innerHTML='<div class="empty">读取失败：'+newsEsc(String((e&&e.message)||e).slice(0,140))+'</div>';
     if(hint) hint.textContent='读取失败';
@@ -5320,7 +5362,7 @@ async function refreshWatch(){
     }
     await Promise.all([nextCurve(),nextCurve(),nextCurve()]);
     const snap=await daily, prices=new Map();
-    if(snap&&Array.isArray(snap.items)&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(snap.day)&&snap.day<=keepDay(new Date())){
+    if(snap&&Array.isArray(snap.items)&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(snap.day)&&snap.day<=keepDay(chanceNowCN())){
       for(const r of snap.items)if(r&&Number.isFinite(r[3])) prices.set(r[0],r[3]/1e8);
     }
     for(const w of wanted.filter(w=>/^B_[0-9]+$/.test(w.code))){
@@ -5328,7 +5370,7 @@ async function refreshWatch(){
     }
     if(wanted.map(w=>w.code).join()!==WATCH.map(w=>w.code).join()){setTimeout(refreshWatch,0);return;}
     seriesList.sort((a,b)=>b[2]-a[2]);
-    const now=new Date();
+    const now=chanceNowCN();
     /* 空分时数组上直接取 [len-1][0] 会抛错 → 整个自选板块渲染崩 */
     const f0=seriesList.length?seriesList[0][1]:null;
     const lastT=(f0&&f0.length)?f0[f0.length-1][0]:"—";
@@ -5643,10 +5685,6 @@ async function chanceQuotes(codes){
 
    ⚠ chanceVerifyOne 的复核用的是同一条规则（按位置取「最后一根非今天」），
      两边必须一致 —— 否则「判定用的昨日」与「复核用的昨日」差一天，复核必全灭。 */
-function chanceNowCN(){
-  const d=new Date(Date.now()+8*3600000);
-  return new Date(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),d.getUTCMinutes(),d.getUTCSeconds());
-}
 function chanceToday(){ const d=chanceNowCN();
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 /* 今天是不是交易日 —— 今日机会里所有「基准日」判定都过这一道 */
@@ -6167,7 +6205,7 @@ async function chanceScan(){
         if(q&&isFinite(q.hi)&&isFinite(p.yh)&&q.hi>p.yh && isFinite(q.lo)&&q.lo>p.yl)
           raw.push({code:x.code,name:q.name||x.name,price:q.price,chg:q.chg,brk:p.yh,low:p.yl});
       }
-      const t=new Date(), hhmm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
+      const t=chanceNowCN(), hhmm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
       if(!raw.length){ box.innerHTML='<div class="empty">'+day.slice(4,6)+'/'+day.slice(6,8)+' 那天没有顶上来的标的 —— 下一轮自动再扫</div>';
         if(hint) hint.textContent='最新一根 '+day+' · 粗筛 0 只 · '+hhmm; CHANCE.busy=false; return; }
       if(hint) hint.textContent='复核 '+raw.length+' 只（跑图上同一套缠论标注）…';
@@ -6233,7 +6271,7 @@ async function chanceScan(){
     const pdTxt=pd? (pd.slice(4,6)+'/'+pd.slice(6,8)) : '—';
     if(!hit.length) box.innerHTML='<div class="empty">昨日 '+pdTxt+' 这一轮没有命中 —— 5 分钟后自动再扫</div>';
     else chanceRender(hit);
-    const t=new Date(), hhmm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
+    const t=chanceNowCN(), hhmm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
     if(tm) tm.textContent=chanceStamp(hit.length,hhmm);
     if(hint) hint.textContent='昨日 '+pdTxt+' · 有效 '+used+'/'+list.length+' 只 → 粗筛 '+raw.length+' 只 → 图上确认 '+hit.length+' 只 · 每 5 分钟自动再扫';
   }catch(e){
@@ -6264,8 +6302,7 @@ function chanceAuto(){
   clearInterval(CHANCE.timer);
   CHANCE.timer=setInterval(function(){
     if(typeof activeTab==='function'&&activeTab()!=='chance') return;
-    const d=new Date(), m=d.getHours()*60+d.getMinutes();
-    if(!((m>=570&&m<=690)||(m>=780&&m<=900))) return;
+    if(!tradingNow(chanceNowCN())) return;
     if(chanceBusyLooking()) return;              /* 正在看 → 这一轮不刷，下一轮再看 */
     chanceScan();
   },CHANCE.pool==='all'?600000:300000);
@@ -6286,7 +6323,7 @@ function chanceAuto(){
    （2026-09-30 用户报的 bug）。每个 await 之后都要比对 gen，不一致就丢弃结果。 */
 const DB={product:'IM', date:'', contract:'', busy:false, busyAt:0, tab:'ccpm', view:'stock', gen:0};
 function dbBase(){ return (typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com'); }
-function dbToday(){ const d=new Date();
+function dbToday(){ const d=chanceNowCN();
   return d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); }
 function dbShift(ds,n){
   const t=new Date(+ds.slice(0,4), +ds.slice(4,6)-1, +ds.slice(6,8)+n);
@@ -6614,7 +6651,7 @@ let _healthJ=null;
 function healthShow(){
   const el=document.getElementById('healthDot'); if(!el) return;
   const j=_healthJ; if(!j){ el.textContent=''; return; }
-  const d=new Date(j.at), p2=function(n){ return (n<10?'0':'')+n; };
+  const d=chanceNowCN(j.at), p2=function(n){ return (n<10?'0':'')+n; };
   const hm=p2(d.getMonth()+1)+'-'+p2(d.getDate())+' '+p2(d.getHours())+':'+p2(d.getMinutes());
   const stale=(Date.now()-j.at)>36*3600*1000;      /* 超过 36 小时没更新 → 自检自己没在跑 */
   /* ⚠ 2026-10-27 加：结果**不是今天**的要明说。
@@ -6622,7 +6659,7 @@ function healthShow(){
      原来只显示「⚠ 自检异常 1 项 · 10-26 09:35」，用户会当成**此刻**有问题
      （2026-10-20、10-27 两次都是拿旧红叉来问）。
      ⇒ 非今日结果统一标「昨检」，并提示今天什么时候重检。 */
-  const isToday=d.toDateString()===new Date().toDateString();
+  const isToday=keepDay(d)===keepDay(chanceNowCN());
   const tagOld=isToday?'':'（今日 09:35 重检）';
   if(stale) el.innerHTML='<span style="color:#ffd479">⚠ 自检已停更（'+hm+'）</span>';
   else if(j.ok) el.innerHTML='<span style="color:#5dc48b">● 系统自检正常 · '+hm+(isToday?'':'（昨检）')+'</span>';
@@ -7706,7 +7743,7 @@ function drawMktCharts(t,hs,mg,avg){
      要盘中实时精确版，用「自选股 / 选股器」范围（那条腿取实时行情，有 NaN 防护）。 */
 const csleep=ms=>new Promise(r=>setTimeout(r,ms));
 const CH_FS='m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23';      // 沪深A股（与训练台同一口径）
-function chanceCacheKey(){ const d=new Date();
+function chanceCacheKey(){ const d=chanceNowCN();
   return 'td_chance_all_'+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0'); }
 function chanceCacheGet(){ try{ const o=JSON.parse(localStorage.getItem(chanceCacheKey())||'null');
   if(o&&o.days&&o.bars&&o.days.length) return o; }catch(e){}
@@ -7976,7 +8013,7 @@ async function chanceScanAll(){
   }
   hit.sort(function(a,b){ return (b.chg||0)-(a.chg||0); });
   CHANCE.items=hit; CHANCE.lastAt=Date.now();
-  const t2=new Date(), hh2=String(t2.getHours()).padStart(2,'0')+':'+String(t2.getMinutes()).padStart(2,'0');
+  const t2=chanceNowCN(), hh2=String(t2.getHours()).padStart(2,'0')+':'+String(t2.getMinutes()).padStart(2,'0');
   if(tm) tm.textContent=chanceStamp(hit.length,hh2);
   if(hint)hint.textContent=fmtD(dayT)+' 对比 '+fmtD(dayY)+' · '+srcTxt+' · 粗筛 '+roughCount+' 只 · 图上确认 '+hit.length+' 只 · 本轮结束';
   if(!hit.length) box.textContent=roughCount?'本轮有粗筛候选，未取得图上买点确认':'本轮可用行情中没有符合粗筛条件的标的';
@@ -9299,7 +9336,7 @@ async function refreshStock(force){
     let res=force?null:kcacheGet(key,ttl), src='缓存';
     if(!res){ res=await fetchKline(curStock,curPeriod); kcacheSet(key,res); }
     const data=res.data; src=force?res.src:src;
-    const now=new Date();
+    const now=chanceNowCN();
     document.getElementById("stockTime").innerHTML=`更新 ${now.toLocaleTimeString("zh-CN")}<br>数据源 ${src} · ${data.length} 根 K 线`;
     document.getElementById("klineStatus").textContent=`${curStock.name} · ${curPeriod} · 共 ${data.length} 根（数据：${src}）`;
     renderKline(data, res.floatShares||0, res.prevClose||0);
@@ -9330,7 +9367,7 @@ function rtTimeline(){
      · 已经过去但无成交/停牌 → 仍按前值平推（不然线会被打断，这是原设计意图）
    数据日期不是今天（非交易日看上一交易日）时整天都算已发生，不截断。 */
 function rtLiveUntil(dateStr){
-  const now=new Date(), p2=n=>String(n).padStart(2,"0");
+  const now=chanceNowCN(), p2=n=>String(n).padStart(2,"0");
   const d=String(dateStr||"").replace(/\D/g,"").slice(0,8);
   const today=String(now.getFullYear())+p2(now.getMonth()+1)+p2(now.getDate());
   if(d && d!==today) return "all";
@@ -9589,7 +9626,7 @@ async function refreshRt(){
         const r=await fetchKline(curStock,"day"); const d=r.data;
         if(d.length){
           const tk=String(d[d.length-1].t).slice(0,10);
-          const today=new Date(); const tdk=today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
+          const today=chanceNowCN(); const tdk=today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
           pc = (tk===tdk && d.length>1) ? d[d.length-2].c : d[d.length-1].c;
           src="日线昨收";
         }
@@ -9600,7 +9637,7 @@ async function refreshRt(){
     let cmp=null;
     try{ cmp=await fetchRtCompare(curStock, m.date, isIndex); }catch(e){}   // 昨日基准拿不到就只画今日
     renderRt(m, pc, curStock.name, isIndex, cmp);
-    const now=new Date();
+    const now=chanceNowCN();
     document.getElementById("stockTime").innerHTML="更新 "+now.toLocaleTimeString("zh-CN")
       +"<br>分时 "+m.rows.length+" 点 · 昨收来源 "+src;
     st.textContent=curStock.name+" · "+(m.date||"当日")+" 分时 · "+m.rows.length+" 个数据点（昨收 "+px(pc)+"）";
@@ -12250,7 +12287,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const fmt=d=>d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6);
     const market=status?.textContent||'';
     const asof=market.match(/20\d\d-\d\d-\d\d/)?.[0];
-    dlg.querySelector('p').textContent='构建快照 '+fmt(target)+' · 检查于 '+new Date().toLocaleTimeString('zh-CN');
+    dlg.querySelector('p').textContent='构建快照 '+fmt(target)+' · 北京时间 '+new Date(Date.now()).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
     row('市场状态',market||'未取得');
     row('板块分时',...flow());
     for(const [id,title] of Object.entries({p1:'左侧博弈',p2:'右侧趋势',p3:'回踩确认'})){
