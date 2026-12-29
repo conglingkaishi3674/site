@@ -1231,6 +1231,7 @@
    </div>
    <div style="display:flex;align-items:center;gap:12px">
     <div class="timestamp" id="modTime">—</div>
+    <button class="btn secondary" id="dcRankBtn" type="button">东财主力榜</button>
     <button class="btn secondary" id="kindBtn" title="切换板块口径：概念板块 / 行业板块">切换 概念/行业</button>
    </div>
   </div>
@@ -1279,7 +1280,7 @@
   <div class="module-header">
    <div class="module-title">
     <h2>自选板块 · 资金流入走势</h2>
-    <p>搜索并添加你关心的板块（概念 / 行业均可），面板只绘制你自选板块的当日累计主力净流入曲线。数据随板块资金流一起刷新。</p>
+    <p>东财显示主力净流入，新浪显示资金净流入。Choice 仅列出带日期的日频快照。</p>
    </div>
    <div class="timestamp" id="watchTime">—</div>
   </div>
@@ -1297,7 +1298,7 @@
   </div>
 
   <div class="panel">
-   <h3>自选板块 · 主力资金净流入（累计·亿元）</h3>
+   <h3>自选板块 · 资金净流入（累计·亿元）</h3>
    <p class="panel-sub">末端标注金额；鼠标悬停看各板块该时刻数值。</p>
    <div class="chart" id="watchChart">
     <div id="watchsvg">尚未添加自选板块，或首次抓取中…</div>
@@ -1975,7 +1976,7 @@ const accept = n => {
   if (BLOCKED.has(cleanName(n))) return false;
   /* 新浪那套代码表（行业 48 / 概念 175）本身已是筛过的真板块，只需再用篮子表挡一道；
      东财那套（496 行业 / 504 概念）混杂大量统计分类，行业必须走申万白名单。 */
-  if (SEC_SRC === 'sina') return !isBasket(n);
+  if (SEC_SRC === 'sina'||SEC_SRC==='dc') return !isBasket(n);
   return CFG.industry ? SW2.has(n) : !isBasket(n);
 };
 const cleanName = n => {
@@ -2072,7 +2073,14 @@ function fetchT(url,ms,opt){
   const o=Object.assign({cache:'no-store'},opt||{},{signal:ctl.signal});
   return fetch(url,o).finally(function(){ clearTimeout(tm); });
 }
-let latestFlowGroup='';
+let latestFlowGroup='', preferDcRank=false;
+async function dcRank(industry){
+  const r=await fetchT(histBase()+'/v1/em/sectors?type='+(industry?'industry':'concept'),11000);
+  const a=await r.json();
+  const daily=a.closed===true&&a.src==='em'&&a.fresh===false&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(a.day)&&a.day<=keepDay(new Date());
+  if(!r.ok||!a.ok||(!daily&&!a.fresh)||!Array.isArray(a.list)||a.list.length<(industry?80:150)||!a.list.every(x=>/^BK[0-9]{4,6}$/.test(x[0])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1])&&Number.isFinite(x[2])))throw new Error('东财榜单暂不可用');
+  return {src:'dc',day:daily?a.day:'',list:a.list,at:a.at||0,fresh:!daily,rankOnly:true};
+}
 async function fetchAllSectors(industry){
   const when=new Date();
   if(isTradingDay(when)&&when.getHours()*60+when.getMinutes()>=570){
@@ -2456,8 +2464,9 @@ async function refresh(){
   lastFlowOk=Date.now();
   document.getElementById("status").textContent="⏳ 抓取中…";
   try{
-    let sec=await fetchAllSectors(CFG.industry).catch(e=>({fresh:false,err:e}));
-    if(!sec.fresh && tradingNow(new Date())){
+    let sec=await (preferDcRank?dcRank(CFG.industry):fetchAllSectors(CFG.industry)).catch(e=>({fresh:false,err:e}));
+    if(preferDcRank&&!sec.list){preferDcRank=false;document.getElementById('dcRankBtn').textContent='东财主力榜';sec=await fetchAllSectors(CFG.industry).catch(e=>({fresh:false,err:e}));}
+    if(!sec.rankOnly&&!sec.fresh && tradingNow(new Date())){
       try{
         const data=await (await fetchT(histBase()+'/v1/choice/snapshot/flow',6500)).json();
         const list=(data.items||[]).filter(x=>x&&x[2]===(CFG.industry?'industry':'concept')&&Number.isFinite(x[3])).map(x=>[x[0],x[1],x[3]]).sort((a,b)=>b[2]-a[2]);
@@ -2469,19 +2478,19 @@ async function refresh(){
     if(!sec.list){ for(const id of ['lb','chartsvg','anom','cardIn','cardOut','cardInMeta','cardOutMeta','cardAnom','cardAnomMeta','cardBreadth','cardBreadthMeta','lastt','updated','modTime']){const el=document.getElementById(id);if(el)el.textContent='暂无可核验数据';} HISTORY.length=0;throw sec.err||new Error('无可核验的板块数据');}
     const sectors=sec.list;
     /* 板块名单来自哪套代码体系，分时就得跟着走同一套（BK**** 与 new_、gn_ 前缀不通用） */
-    if(!sec.fresh&&sec.src==='choice')SEC_SRC='choice';
+    SEC_SRC=sec.src==='sina'?'sina':sec.rankOnly?'dc':sec.src==='choice'?'choice':'em';
     const useSina=(sec.src==='sina');
     const curr={};let nin=0,nout=0;
     for(const [c,n,v] of sectors){if(accept(n)){const yi=v/1e8;curr[c]=[cleanName(n),yi];if(yi>=0)nin++;else nout++;}}
     const picked=selectSectors(sectors,CFG.top);
-    const got=sec.series?picked.map(([c,n])=>[n,sec.series[c]||null,c]):!sec.fresh||sec.src==="choice"?picked.map(([c,n])=>[n,null,c]):await Promise.all(picked.map(([c,n])=>fetchIntraday(c,useSina).then(s=>[n,s,c]).catch(()=>[n,null,c])));
+    const got=sec.rankOnly?picked.map(([c,n])=>[n,null,c]):sec.series?picked.map(([c,n])=>[n,sec.series[c]||null,c]):!sec.fresh||sec.src==="choice"?picked.map(([c,n])=>[n,null,c]):await Promise.all(picked.map(([c,n])=>fetchIntraday(c,useSina).then(s=>[n,s,c]).catch(()=>[n,null,c])));
     const now=new Date();
     if(HIST.cur||HIST.busy)return;
     const seriesList=[];
     /* 非交易时段（周末 / 次日开盘前）分时通常拿不到 → 用「留存」的最近一份顶上：
        榜单/卡片照旧用当日累计值（curr），只有曲线用留存的，标题会标注留存日期。
        ⚠ 开盘后（tradingNow）绝不用留存 —— 否则会把上一交易日的分时当成今天的。 */
-    const held=tradingNow(now)||!sec.fresh?null:keepPick(keepDay(now));
+    const held=sec.rankOnly||tradingNow(now)||!sec.fresh?null:keepPick(keepDay(now));
     let heldUsed="";
     const freshBy={};
     for(const [n,s,c] of got){
@@ -2516,6 +2525,10 @@ async function refresh(){
     document.getElementById("chartsvg").innerHTML=renderSVG(seriesList,kind+"板块 "+flowLabel+"（累计·亿元）  截至 "+lastT
       +(heldUsed?("  · 分时留存 "+heldUsed):""));
 
+    if(sec.rankOnly){
+      const hint=sec.day?('东财 '+sec.day+' 收盘榜 · 日频数据不含分时曲线'):'东财主力净流入榜 · 榜单模式';
+      document.getElementById('chartsvg').textContent=hint+'。点击“返回分时”查看分时曲线。';
+    }
     const lin=seriesList.filter(r=>r[2]>=0).slice(0,CFG.top);
     const lout=seriesList.filter(r=>r[2]<0).slice(-CFG.top).reverse();
     let h="";
@@ -2555,8 +2568,8 @@ async function refresh(){
     let note=(sec.src==='choice')
       ? ('Choice 快照 · '+(sec.day||'最近收盘')+' 收盘')
       : (({sina:'新浪',relay:'东财中转',direct:'东财直连',cache:'缓存'})[sec.src]||sec.src);
-    if(sec.closed) note='新浪 '+sec.day+' 收盘 · 非实时';else if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN'):'缓存时间未知')+' · 非实时';
-    document.getElementById("status").textContent=sec.series?stxt+(sec.closed?' · 非实时':''):stxt+' · '+note;
+    if(sec.rankOnly) note=sec.day?('东财主力净流入 · '+sec.day+' 收盘 · 非实时'):('东财主力净流入 · '+sec.list.length+' 个板块');else if(sec.closed) note='新浪 '+sec.day+' 收盘 · 非实时';else if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN'):'缓存时间未知')+' · 非实时';
+    document.getElementById("status").textContent=sec.rankOnly?note:sec.series?stxt+(sec.closed?' · 非实时':''):stxt+' · '+note;
     document.getElementById("kindBadge") && (document.getElementById("kindBadge").textContent=kind+"板块");
     document.getElementById("updated").textContent=now.toLocaleTimeString("zh-CN");
     document.getElementById("lastt").textContent=lastT;
@@ -2626,7 +2639,8 @@ function histPaint(){
 }
 function histLive(){ HIST.request=(HIST.request||0)+1; HIST.busy=false; HIST.cur=''; histPaint(); refresh(); }
 function histLoad(day){
-  if(HIST.busy) return;
+  if(HIST.busy||busy) return;
+  preferDcRank=false;document.getElementById('dcRankBtn').textContent='东财主力榜';
   HIST.busy=true; const request=HIST.request=(HIST.request||0)+1;
   const svg=document.getElementById('chartsvg');
   if(svg) svg.innerHTML='<div class="empty" style="padding:24px 0">读取 '+day+' 的存档…</div>';
@@ -2681,6 +2695,13 @@ document.querySelectorAll(".tab-btn").forEach(b=>b.onclick=()=>{
   b.classList.add("active");document.getElementById("sec-"+b.dataset.tab).classList.add("active");
   onTabActivate(b.dataset.tab);
 });
+document.getElementById('dcRankBtn').onclick=function(){
+  if(busy||HIST.busy)return;
+  HISTORY.length=0;
+  preferDcRank=HIST.cur?true:!preferDcRank;
+  this.textContent=preferDcRank?'返回分时':'东财主力榜';
+  if(HIST.cur)histLive();else refresh();
+};
 document.getElementById("kindBtn").onclick=()=>{if(HIST.busy||busy)return;CFG.industry=!CFG.industry;HISTORY.length=0;if(HIST.cur)histLoad(HIST.cur);else refresh();};
 /* ↻ 手动刷新 = 全量刷新：所有模块各刷一遍，且「下次刷新」倒计时重置。
    旧行为只刷当前模块、倒计时也不动——非资金流页时 nextAt 停在过期值，看着像坏了。 */
