@@ -2125,8 +2125,8 @@ function secCacheGet(industry){
   try{ const o=JSON.parse(localStorage.getItem(secCacheKey(industry))||'null');
     return (o&&o.list&&o.list.length)?o:null; }catch(e){ return null; }
 }
-function secCacheSave(industry,list,src){
-  try{ localStorage.setItem(secCacheKey(industry),JSON.stringify({list:list,src:src||'em',at:Date.now()})); }catch(e){}
+function secCacheSave(industry,list,src,day){
+  try{ localStorage.setItem(secCacheKey(industry),JSON.stringify({list:list,src:src||'em',day:day||'',at:Date.now()})); }catch(e){}
 }
 /* 带硬超时的 fetch —— 板块资金流这条链上的请求**一律用它**。
    ⚠ 为什么必须有：上游不回时裸 fetch 不会自己放弃，整个 refresh() 就卡在「⏳ 抓取中…」，
@@ -2139,12 +2139,33 @@ function fetchT(url,ms,opt){
   const o=Object.assign({cache:'no-store'},opt||{},{signal:ctl.signal});
   return fetch(url,o).finally(function(){ clearTimeout(tm); });
 }
+/* 行情 JSON 读取到正文结束才解除超时。只共享同一时段正在执行的请求。 */
+async function marketJson(url,ms){
+  const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),ms);
+  try{
+    const r=await fetch(url,{cache:'no-store',signal:ctl.signal});
+    if(!r.ok)throw Error('HTTP '+r.status);
+    return await r.json();
+  }finally{clearTimeout(timer);}
+}
+var flowRequests, dcQuiet;
+function sharedFlow(key,run){
+  if(!flowRequests)flowRequests=new Map();
+  const now=chanceNowCN(), t=now.getHours()*60+now.getMinutes();
+  key=keepDay(now)+'|'+(t<570?0:t<=690?1:t<780?2:t<900?3:4)+'|'+key;
+  if(flowRequests.has(key))return flowRequests.get(key);
+  const work=Promise.resolve().then(run).finally(()=>flowRequests.delete(key));
+  flowRequests.set(key,work);
+  return work;
+}
+function liveBoard(a){
+  return a.fresh===true&&a.closed!==true&&(!a.day||a.day===keepDay(chanceNowCN()));
+}
 let latestFlowGroup='', preferDcRank=false;
 async function dcRank(industry){
-  const r=await fetchT(histBase()+'/v1/em/sectors?type='+(industry?'industry':'concept'),11000);
-  const a=await r.json();
+  const a=await sharedFlow('dc:'+industry,()=>marketJson(histBase()+'/v1/em/sectors?type='+(industry?'industry':'concept'),11000));
   const daily=a.closed===true&&a.src==='em'&&a.fresh===false&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(a.day)&&a.day<=keepDay(chanceNowCN());
-  if(!r.ok||!a.ok||(!daily&&!a.fresh)||!Array.isArray(a.list)||a.list.length<(industry?80:150)||!a.list.every(x=>/^BK[0-9]{4,6}$/.test(x[0])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1])&&Number.isFinite(x[2])))throw new Error('东财榜单暂不可用');
+  if(!a.ok||(!daily&&!liveBoard(a))||!Array.isArray(a.list)||a.list.length<(industry?80:150)||!a.list.every(x=>/^BK[0-9]{4,6}$/.test(x[0])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1])&&Number.isFinite(x[2])))throw new Error('东财榜单暂不可用');
   return {src:'dc',day:daily?a.day:'',list:a.list,at:a.at||0,fresh:!daily,rankOnly:true};
 }
 /* 盘中分页按资金排序，翻页时排名会变化。只有成功读到末页才可采用该轮结果。 */
@@ -2202,15 +2223,18 @@ async function rankedLines(picked,sina,load=fetchIntraday){
   return out;
 }
 async function fetchAllSectors(industry){
+  return sharedFlow('board:'+industry,()=>loadSectorBoard(industry));
+}
+async function loadSectorBoard(industry){
   const when=chanceNowCN();
   if(isTradingDay(when)&&when.getHours()*60+when.getMinutes()>=570){
     try{
       const url=histBase()+'/v1/choice/liveflow?chart=1&type='+(industry?'industry':'concept');
       let data=await takeFirstFlow(url);
       if(!(data?.ok&&data.src==='sina'&&data.closed===true&&data.fresh===false&&data.day===keepDay(when)))data=null;
-      if(!data)data=await (await fetchT(url,9500)).json();
-      if(data.ok&&data.src==='sina'&&(data.fresh||data.closed===true&&data.last==='15:00'&&data.first===data.last)&&data.day===keepDay(when)&&Array.isArray(data.list)&&data.n===data.list.length&&data.n>=Math.max(industry?35:120,data.total*0.9)&&data.series&&data.list.every(r=>/^(gn_|new_)[A-Za-z0-9_]+$/.test(r[0])&&typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Number.isFinite(r[2]))&&[data.first,data.last].every(t=>/^[0-9]{2}:[0-9]{2}$/.test(t)&&checkedFlow([[t,0]],chanceNowCN(),false))&&(data.closed||Date.now()-data.at<610000)&&Date.now()-data.at>=-60000){
-        SEC_SRC='sina';return data;
+      if(!data)data=await marketJson(url,9500);
+      if(data.ok&&data.src==='sina'&&(liveBoard(data)||data.fresh===false&&data.closed===true&&data.last==='15:00'&&data.first===data.last)&&data.day===keepDay(when)&&Array.isArray(data.list)&&data.n===data.list.length&&data.n>=Math.max(industry?35:120,data.total*0.9)&&data.first<=data.last&&data.series&&data.list.every(r=>/^(gn_|new_)[A-Za-z0-9_]+$/.test(r[0])&&typeof r[1]==='string'&&!/[<>"&]/.test(r[1])&&Number.isFinite(r[2]))&&[data.first,data.last].every(t=>/^[0-9]{2}:[0-9]{2}$/.test(t)&&checkedFlow([[t,0]],chanceNowCN(),false))&&(data.closed||Date.now()-data.at<610000)&&Date.now()-data.at>=-60000){
+        return data;
       }
     }catch(e){}
   }
@@ -2227,7 +2251,7 @@ async function fetchAllSectors(industry){
     try{
       const url=base+'/v1/choice/snapshot/flow';
       const first=await takeFirstFlow(url);
-      const j=first?.ok!==false&&Array.isArray(first?.items)&&first.items.length?first:await (await fetchT(url,10000)).json();
+      const j=first?.ok!==false&&Array.isArray(first?.items)&&first.items.length?first:await marketJson(url,10000);
       const want=industry?'industry':'concept';
       const items=(!j||j.ok===false||!Array.isArray(j.items)||!/^20\d\d-\d\d-\d\d$/.test(j.day)||j.day>keepDay(chanceNowCN()))?[]:j.items;
       const list=items.filter(function(x){return Array.isArray(x)&&x[2]===want&&Number.isFinite(x[3])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1]);})
@@ -2237,8 +2261,7 @@ async function fetchAllSectors(industry){
          但申万一级行业**总共只有 31 个**，用 20 太紧（少几个就被误判成不可用而走降级）。 */
       const minOk=industry?8:20;
       if(list.length>=minOk){
-        SEC_SRC='choice';
-        secCacheSave(industry,list,'choice');
+        secCacheSave(industry,list,'choice',j.day);
         return {list:list,src:'choice',fresh:true,at:j.at||Date.now(),day:j.day||''};
       }
       errs.push('Choice·快照条目不足('+list.length+')');
@@ -2252,19 +2275,18 @@ async function fetchAllSectors(industry){
      现在：陈旧的先留着，继续往下试直连与新浪，只有在都不行时才拿它兜底。 */
   let staleRelay=null;
   try{
-    const r=await fetchT(base+'/v1/em/sectors?type='+(industry?'industry':'concept'),12500);
-    const j=await r.json();
-    if(j&&j.ok&&j.list&&j.list.length){
-      if(j.fresh!==false){
-        SEC_SRC='em';
+    const j=await marketJson(base+'/v1/em/sectors?type='+(industry?'industry':'concept'),12500);
+    if(j&&j.ok&&Array.isArray(j.list)&&j.list.length&&j.list.every(x=>Array.isArray(x)&&/^BK[0-9]{4,6}$/.test(x[0])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1])&&Number.isFinite(x[2]))){
+      if(liveBoard(j)){
         secCacheSave(industry,j.list,'em');
         return {list:j.list,src:'relay',fresh:true,at:Date.now()};
       }
       /* 陈旧的：先记下，**不写进本地缓存**（别让陈旧数据覆盖掉本地可能更新的那份） */
-      staleRelay={list:j.list,at:Number(j.at)||0};
+      const closed=j.closed===true&&j.fresh===false&&j.src==='em'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(j.day)&&j.day<=keepDay(chanceNowCN());
+      if(closed||(!j.day&&j.fresh===false))staleRelay={list:j.list,src:'relay',at:Number(j.at)||0,closed,day:closed?j.day:'',fresh:false};
       errs.push('中转·上游不可用（陈旧数据留作兜底）');
     }else{
-      errs.push('中转·'+((j&&j.error)||('HTTP '+r.status)));
+      errs.push('中转·'+((j&&j.error)||'榜单无效'));
     }
   }catch(e){ errs.push('中转·'+((e&&e.message)||'失败')); }
   /* ② 直连东财多节点：域名级熔断 + 路径级退避
@@ -2282,7 +2304,7 @@ async function fetchAllSectors(industry){
       try{
         const {list,total}=await readDcPages(host,fs,jsonp,deadline);
         CFG.hostIdx=CFG.hosts.indexOf(host);emOk(host);
-        SEC_SRC='em';secCacheSave(industry,list,'em');
+        secCacheSave(industry,list,'em');
         return {list,total,src:'direct',fresh:true,at:Date.now()};
       }catch(e){
         errs.push('直连·'+(e.message||'未取全'));emFail(host);
@@ -2293,20 +2315,18 @@ async function fetchAllSectors(industry){
   }
   /* ③ 新浪财经（容灾：东财两条路都拿不到时才启用。一旦启用，分时与成分股也整条切到新浪代码体系） */
   try{
-    const r=await fetchT(base+'/v1/sina/sectors?type='+(industry?'industry':'concept'),15000);
-    const j=await r.json();
-    if(j&&j.ok&&j.fresh!==false&&j.list&&j.list.length){
-      SEC_SRC='sina';
+    const j=await marketJson(base+'/v1/sina/sectors?type='+(industry?'industry':'concept'),15000);
+    if(j&&j.ok&&liveBoard(j)&&Array.isArray(j.list)&&j.list.length&&j.list.every(x=>Array.isArray(x)&&/^(new_|gn_)[A-Za-z0-9_]+$/.test(x[0])&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1])&&Number.isFinite(x[2]))){
       secCacheSave(industry,j.list,'sina');
-      return {list:j.list,src:'sina',fresh:j.fresh!==false,at:Date.now()};
+      return {list:j.list,src:'sina',fresh:true,at:Date.now()};
     }
-    errs.push('新浪·'+((j&&j.error)||('HTTP '+r.status)));
+    errs.push('新浪·'+((j&&j.error)||'榜单无效'));
   }catch(e){ errs.push('新浪·'+((e&&e.message)||'失败')); }
   /* ④ 兜底：中转的陈旧数据（东财全挂时服务端自己的缓存）→ 再不行才用本地缓存。
      顺序放在新浪之后 —— 新鲜的新浪数据比陈旧的东财数据更有用（口径不同会在界面上标注）。 */
-  if(staleRelay) return {list:staleRelay.list,src:'relay',fresh:false,at:staleRelay.at};
+  if(staleRelay)return staleRelay;
   const c=secCacheGet(industry);
-  if(c) return {list:c.list,src:c.src||'cache',fresh:false,at:c.at,cached:true};
+  if(c) return {list:c.list,src:c.src||'cache',fresh:false,day:c.day||'',at:c.at,cached:true};
   throw new Error("板块列表抓取失败（"+errs.slice(0,3).join(' | ')+"）");
 }
 function checkedFlow(points,now,dated){
@@ -2338,26 +2358,34 @@ function parseFflow(kl){
    ⚠ 用 var 不用 const：refresh() 同块、可能先于 const 初始化被调用 —— 那样 TDZ 会把整个函数打掉 */
 var HIST={days:[],cur:'',busy:false}, _histBound=false;
 async function fetchIntraday(code,useSina){
-  if(!/^(?:BK[0-9]{4,6}|(?:new_|gn_)[a-zA-Z0-9_]+)$/.test(String(code))) return [];
-  useSina=/^(?:new_|gn_)/.test(code);
-  /* useSina：板块名单来自新浪时必须为 true —— 两套代码体系不通用，拿东财的 BK 代码去问新浪
-     只会得到空序列（反之亦然），所以由调用方按 sec.src 决定走哪条。 */
+  if(!/^(?:BK[0-9]{4,6}|(?:new_|gn_)[a-zA-Z0-9_]+)$/.test(String(code)))return [];
+  const day=keepDay(chanceNowCN());
+  const rows=await sharedFlow('line:'+code,()=>loadFlowLine(code,day));
+  return day===keepDay(chanceNowCN())?rows:[];
+}
+async function loadFlowLine(code,day){
   const base=(typeof API!=='undefined'&&API)?API:('https://api.' + 'conglingkaishi3674.com');
-  /* ① 新浪（与板块名单同源）：它返回的已经是**正序**的 [[HH:MM, 累计净额(亿)], ...]，
-        与 parseFflow 的输出同构，直接可用；脏点已在服务端洗净 */
-  if(useSina){
+  if(/^(?:new_|gn_)/.test(code)){
     try{
-      const r=await fetchT(base+'/v1/sina/flow?code='+encodeURIComponent(code),8000);
-      const j=await r.json();
-      if(j&&j.ok&&j.fresh!==false&&(!j.day||j.day===keepDay(chanceNowCN()))&&checkedFlow(j.klines,chanceNowCN(),false)) return j.klines;
-    }catch(e){} return [];
+      const j=await marketJson(base+'/v1/sina/flow?code='+encodeURIComponent(code),8000);
+      if(j&&j.ok&&j.fresh!==false&&(!j.day||j.day===day)&&checkedFlow(j.klines,chanceNowCN(),false))return j.klines;
+    }catch(e){}
+    return [];
   }
-  /* ② 东财中转（兜底；其分钟资金流当前恒为空，留作上游恢复后自动接回） */
-  try{
-    const r=await fetchT(base+'/v1/em/fflow?code='+encodeURIComponent(code),12500);
-    const j=await r.json();
-    if(j&&j.ok&&j.fresh!==false&&j.klines&&j.klines.length) return parseFflow(j.klines);
-  }catch(e){}
+  /* 同一板块的中转刚失败时不重复请求，仍可直连。 */
+  if(!dcQuiet)dcQuiet=new Map();
+  const key=day+'|'+code;
+  for(const [k,end] of dcQuiet)if(end<=Date.now())dcQuiet.delete(k);
+  if(!dcQuiet.has(key)){
+    try{
+      const j=await marketJson(base+'/v1/em/fflow?code='+encodeURIComponent(code),12500);
+      if(j&&j.ok&&j.fresh!==false&&!j.closed&&(!j.day||j.day===day)&&Array.isArray(j.klines)){
+        const rows=parseFflow(j.klines);
+        if(rows.length)return rows;
+      }
+    }catch(e){}
+    dcQuiet.set(key,Date.now()+30000);
+  }
   /* ③ 直连东财 */
   const url=`${CFG.host}/api/qt/stock/fflow/kline/get?lmt=0&klt=1&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65&secid=90.${code}`;
   const d=await jsonp(url);
@@ -2416,6 +2444,8 @@ function renderSVG(seriesList,title){
   const axis=[],seen=new Set();
   for(const [,s] of seriesList)for(const [t] of s)if(!seen.has(t)){seen.add(t);axis.push(t);}
   if(!axis.length){LASTCHART=null;return '<svg xmlns="http://www.w3.org/2000/svg" width="'+W+'" height="120"><text x="20" y="60" fill="#a5abb4" font-family="Microsoft YaHei">暂无分时数据（非交易时段或数据未就绪）</text></svg>';}
+  /* 后面的曲线可能补进更早的分钟，合并后再按时间排序。 */
+  axis.sort();
   const xidx={};axis.forEach((t,i)=>xidx[t]=i);const nx=Math.max(axis.length-1,1);
   let vals=[];for(const [,s] of seriesList)for(const [,v] of s)vals.push(v);
   let vmin=Math.min(...vals),vmax=Math.max(...vals);const pad=(vmax-vmin)*0.06||1;vmin-=pad;vmax+=pad;
@@ -2430,11 +2460,11 @@ function renderSVG(seriesList,title){
     P.push('<line x1="'+x.toFixed(1)+'" y1="'+MT+'" x2="'+x.toFixed(1)+'" y2="'+(MT+ph)+'" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>');
     P.push('<text x="'+x.toFixed(1)+'" y="'+(MT+ph+16)+'" font-size="11" fill="#a5abb4" text-anchor="middle">'+t+'</text>');}});
   const n=seriesList.length,labels=[];
-  seriesList.forEach((row,rank)=>{const [name,s,final]=row;const hue=215*(rank/Math.max(n-1,1));const color=hslHex(hue,0.7,0.6);
+  seriesList.forEach((row,rank)=>{const [name,s]=row;const hue=215*(rank/Math.max(n-1,1));const color=hslHex(hue,0.7,0.6);
     const pts=s.filter(([t])=>t in xidx).map(([t,v])=>X(xidx[t]).toFixed(1)+","+Y(v).toFixed(1)).join(" ");if(!pts)return;
     P.push('<polyline points="'+pts+'" fill="none" stroke="'+color+'" stroke-width="1.7" stroke-linejoin="round" opacity="0.95"/>');
     const [lt,lv]=s[s.length-1],ex=X(xidx[lt]),ey=Y(lv);
-    P.push('<circle cx="'+ex.toFixed(1)+'" cy="'+ey.toFixed(1)+'" r="2.6" fill="'+color+'"/>');labels.push([ey,name,final,color]);});
+    P.push('<circle cx="'+ex.toFixed(1)+'" cy="'+ey.toFixed(1)+'" r="2.6" fill="'+color+'"/>');labels.push([ey,name,lv,color]);});
   labels.sort((a,b)=>a[0]-b[0]);
   for(let i=1;i<labels.length;i++)if(labels[i][0]-labels[i-1][0]<14)labels[i][0]=labels[i-1][0]+14;
   const overflow=labels.length?labels[labels.length-1][0]-(H-6):0;if(overflow>0)labels.forEach(r=>r[0]-=overflow);
@@ -2583,25 +2613,32 @@ function money(v){                               // 元 → 亿/万
   if(a>=1e4) return (v/1e4).toFixed(1)+"万";
   return v.toFixed(0);
 }
-async function refresh(){
+async function refresh(action){
   if(HIST.cur||HIST.busy) return;              /* 正在看历史回看 → 自动刷新跳过（点「● 实时」才回来） */
   if(!_histBound){ _histBound=true; const hb=document.getElementById("histBtn"); if(hb) hb.onclick=histToggle; }
-  if(busy)return;busy=true;
+  if(busy&&action!=='switch')return;
+  busy=true;
+  const current=HIST.live={}, abandoned=()=>HIST.live!==current||HIST.cur||HIST.busy;
   lastFlowOk=Date.now();
   document.getElementById("status").textContent="⏳ 抓取中…";
   try{
+    let rankUnavailable=false;
     let sec=await (preferDcRank?dcRank(CFG.industry):fetchAllSectors(CFG.industry)).catch(e=>({fresh:false,err:e}));
-    if(preferDcRank&&!sec.list){preferDcRank=false;document.getElementById('dcRankBtn').textContent='东财主力榜';sec=await fetchAllSectors(CFG.industry).catch(e=>({fresh:false,err:e}));}
-    if(!sec.rankOnly&&!sec.fresh && tradingNow(chanceNowCN())){
+    if(abandoned())return;
+    if(preferDcRank&&!sec.list){rankUnavailable=true;preferDcRank=false;document.getElementById('dcRankBtn').textContent='东财主力榜';sec=await fetchAllSectors(CFG.industry).catch(e=>({fresh:false,err:e}));}
+    if(abandoned())return;
+    if(!sec.rankOnly&&!sec.fresh&&!sec.closed&&tradingNow(chanceNowCN())){
       try{
-        const data=await (await fetchT(histBase()+'/v1/choice/snapshot/flow',6500)).json();
-        const list=(data.items||[]).filter(x=>x&&x[2]===(CFG.industry?'industry':'concept')&&Number.isFinite(x[3])).map(x=>[x[0],x[1],x[3]]).sort((a,b)=>b[2]-a[2]);
+        const data=await marketJson(histBase()+'/v1/choice/snapshot/flow',6500);
+        if(abandoned())return;
+        if(data.ok===false)throw Error('无收盘快照');
+        const list=(data.items||[]).filter(x=>Array.isArray(x)&&typeof x[1]==='string'&&!/[<>"&]/.test(x[1])&&x[2]===(CFG.industry?'industry':'concept')&&Number.isFinite(x[3])).map(x=>[x[0],x[1],x[3]]).sort((a,b)=>b[2]-a[2]);
         if(/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(data.day)&&data.day<keepDay(chanceNowCN())&&list.length>=(CFG.industry?8:20))
           sec={src:'choice',day:data.day,at:data.at||0,list,fresh:false};
       }catch(e){}
     }
-    if(HIST.cur||HIST.busy)return;
-    if(!sec.list){ for(const id of ['lb','chartsvg','anom','cardIn','cardOut','cardInMeta','cardOutMeta','cardAnom','cardAnomMeta','cardBreadth','cardBreadthMeta','lastt','updated','modTime']){const el=document.getElementById(id);if(el)el.textContent='暂无可核验数据';} HISTORY.length=0;throw sec.err||new Error('无可核验的板块数据');}
+    if(abandoned())return;
+    if(!sec.list){ if(typeof sectorCoverageGap==="function")sectorCoverageGap(null,false); for(const id of ['lb','chartsvg','anom','cardIn','cardOut','cardInMeta','cardOutMeta','cardAnom','cardAnomMeta','cardBreadth','cardBreadthMeta','lastt','updated','modTime']){const el=document.getElementById(id);if(el)el.textContent='暂无可核验数据';} HISTORY.length=0;throw sec.err||new Error('无可核验的板块数据');}
     if(sec.src==="choice"&&tradingNow(chanceNowCN()))sec.fresh=false;
     const sectors=sec.list;
     /* 板块名单来自哪套代码体系，分时就得跟着走同一套（BK**** 与 new_、gn_ 前缀不通用） */
@@ -2612,23 +2649,21 @@ async function refresh(){
     const picked=selectSectors(sectors,CFG.top);
     const got=sec.rankOnly?picked.map(([c,n])=>[n,null,c]):sec.series?picked.map(([c,n])=>[n,sec.series[c]||null,c]):!sec.fresh||sec.src==="choice"?picked.map(([c,n])=>[n,null,c]):await rankedLines(picked,useSina);
     const now=chanceNowCN();
-    if(HIST.cur||HIST.busy)return;
+    if(abandoned())return;
     const seriesList=[];
-    /* 非交易时段（周末 / 次日开盘前）分时通常拿不到 → 用「留存」的最近一份顶上：
-       榜单/卡片照旧用当日累计值（curr），只有曲线用留存的，标题会标注留存日期。
-       ⚠ 开盘后（tradingNow）绝不用留存 —— 否则会把上一交易日的分时当成今天的。 */
-    const held=sec.rankOnly||(sec.src==='choice'&&CFG.industry)||tradingNow(now)||!sec.fresh?null:keepPick(keepDay(now));
+    /* 留存曲线来自东财，只能和同一天、同口径的榜单搭配。 */
+    const held=sec.rankOnly||useSina||sec.src==='choice'||tradingNow(now)||!sec.fresh?null:keepPick(keepDay(now));
     let heldUsed="";
     const freshBy={};
     for(const [n,s,c] of got){
-      if((sec.fresh||sec.closed)&&checkedFlow(s,now,false)){ seriesList.push([n,s,s[s.length-1][1],c]); if(!useSina) freshBy[n]=s; continue; }
+      if((sec.fresh||sec.closed)&&checkedFlow(s,now,false)){ seriesList.push([n,s,curr[c][1],c]); if(!useSina) freshBy[n]=s; continue; }
       /* 分时拿不到（非交易时段 / 上游挂掉 / 被限流）⇒ **绝不能把这个板块丢掉**。
          当日累计净流入在 curr 里已经有了（来自板块列表的同一次请求），用它顶上：
          列表、卡片、排名照常出值，只是这一条不画曲线。
          ⚠ 旧写法是 `if(s&&s.length) push(...)` —— 盘后**每个**板块都被丢掉，
            seriesList 变空 ⇒ 曲线「暂无分时数据」、榜单「暂无」、卡片全是「—」。 */
-      const hv=held&&held.by[n];
-      if(hv&&hv.length){
+      const hv=held&&held.day===keepDay(now)&&held.by[n];
+      if(hv&&checkedFlow(hv,now,false)){
         seriesList.push([n,hv,(curr[c]?curr[c][1]:hv[hv.length-1][1]),c]);
         if(!heldUsed) heldUsed=held.day;
         continue;
@@ -2645,11 +2680,13 @@ async function refresh(){
     const kind=CFG.industry?"行业":"概念";
     /* ⚠ seriesList 里可能含「空分时」条目（盘后由当日累计值顶替），
        旧写法在空数组上取 [len-1][0] 会抛错 → 整块渲染崩。 */
-    const f0=seriesList.length?seriesList[0][1]:null;
-    const lastT=(f0&&f0.length)?f0[f0.length-1][0]:"—";
+    /* 末点不一定同步。按全部有效曲线报区间，健康检查按最早末点计算。 */
+    const ends=seriesList.filter(r=>r[1].length).map(r=>r[1][r[1].length-1][0].replace(/^.*[ T]/,'').slice(0,5)).sort();
+    const lastT=ends[0]||'—';
+    const curveTime=lastT+(ends.length&&ends[ends.length-1]!==lastT?' 至 '+ends[ends.length-1]:'');
     /* 口径跟着数据源走：东财是「主力 = 超大单+大单」，新浪兜底时是「全部资金」，别标错 */
     const flowLabel=(sec.src==='sina')?'新浪资金净流入':'主力资金净流入';
-    document.getElementById("chartsvg").innerHTML=renderSVG(seriesList,kind+"板块 "+flowLabel+"（累计·亿元）  截至 "+lastT
+    document.getElementById("chartsvg").innerHTML=renderSVG(seriesList,kind+"板块 "+flowLabel+"（累计·亿元）  曲线截至 "+curveTime
       +(heldUsed?("  · 分时留存 "+heldUsed):""));
 
     if(sec.rankOnly){
@@ -2703,16 +2740,17 @@ async function refresh(){
       ? ('Choice 快照 · '+(sec.day||'最近收盘')+' 收盘')
       : (({sina:'新浪',relay:'东财中转',direct:'东财直连',cache:'缓存'})[sec.src]||sec.src);
     if(sec.src==='direct'&&sec.total>sec.list.length)note+=' · 覆盖 '+sec.list.length+'/'+sec.total;
-    if(sec.rankOnly) note=sec.day?('东财主力净流入 · '+sec.day+' 收盘 · 非实时'):('东财主力净流入 · '+sec.list.length+' 个板块');else if(sec.closed) note='新浪 '+sec.day+' 收盘 · 非实时';else if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'缓存时间未知')+' · 非实时';
-    document.getElementById("status").textContent=sec.rankOnly?note:sec.series?stxt+(sec.closed?' · 非实时':''):stxt+' · '+note;
+    if(sec.rankOnly) note=sec.day?('东财主力净流入 · '+sec.day+' 收盘 · 非实时'):('东财主力净流入 · '+sec.list.length+' 个板块');else if(sec.closed) note=(useSina?'新浪 ':'东财 ')+sec.day+' 收盘 · 非实时';else if(!sec.fresh) note='⚠ 上游暂不可用 · '+(sec.src==='choice'&&/^20[0-9]{2}-[0-9]{2}-[0-9]{2}$/.test(sec.day)?'Choice '+sec.day+' 收盘':sec.at?'缓存写入于 '+new Date(sec.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'缓存时间未知')+' · 非实时';
+    const message=sec.rankOnly||(sec.closed&&!sec.series)?note:sec.series?stxt+(sec.closed?' · 非实时':''):stxt+' · '+note;
+    document.getElementById("status").textContent=(rankUnavailable?'东财主力榜暂不可用，已切回分时 · ':'')+message;
     document.getElementById("kindBadge") && (document.getElementById("kindBadge").textContent=kind+"板块");
     document.getElementById("updated").textContent=now.toLocaleTimeString("zh-CN");
     document.getElementById("lastt").textContent=lastT;
-    document.getElementById("modTime").innerHTML=`${sec.fresh?"更新":"检查"} ${now.toLocaleTimeString("zh-CN")}<br>${sec.fresh?"截至 "+lastT+" · "+stxt:note}`;
+    document.getElementById("modTime").innerHTML=`${sec.fresh?"更新":"检查"} ${now.toLocaleTimeString("zh-CN")}<br>${sec.fresh&&!sec.rankOnly&&!choiceRank?"曲线截至 "+curveTime+" · "+stxt:note}`;
   }catch(e){
-    if(HIST.cur||HIST.busy)return;
+    if(abandoned())return;
     document.getElementById("status").textContent="❌ 抓取失败："+e.message+"（中转与直连均未成功，稍后会自动重试）";
-  }finally{busy=false;nextAt=nextFlowAt(Date.now(),lastFlowOk);}
+  }finally{if(HIST.live===current){busy=false;nextAt=nextFlowAt(Date.now(),lastFlowOk);}}
 }
 /* ---------- 历史回看：服务端每日存档（服务器抓不到东财，改由浏览器回传；见 _choice_api.py） ---------- */
 /* 新浪缺项单列；东财同名概念仅作独立收盘参照，绝不加入新浪排名或画成分时。 */
@@ -3026,13 +3064,13 @@ document.querySelectorAll(".tab-btn").forEach(b=>b.onclick=()=>{
   onTabActivate(b.dataset.tab);
 });
 document.getElementById('dcRankBtn').onclick=function(){
-  if(busy||HIST.busy)return;
+  if(HIST.busy)return;
   HISTORY.length=0;
   preferDcRank=HIST.cur?true:!preferDcRank;
   this.textContent=preferDcRank?'返回分时':'东财主力榜';
-  if(HIST.cur)histLive();else refresh();
+  if(HIST.cur)histLive();else refresh('switch');
 };
-document.getElementById("kindBtn").onclick=()=>{if(HIST.busy||busy)return;CFG.industry=!CFG.industry;HISTORY.length=0;if(HIST.cur)histLoad(HIST.cur);else refresh();};
+document.getElementById("kindBtn").onclick=()=>{if(HIST.busy)return;CFG.industry=!CFG.industry;HISTORY.length=0;if(HIST.cur)histLoad(HIST.cur);else refresh('switch');};
 /* ↻ 手动刷新 = 全量刷新：所有模块各刷一遍，且「下次刷新」倒计时重置。
    旧行为只刷当前模块、倒计时也不动——非资金流页时 nextAt 停在过期值，看着像坏了。 */
 document.getElementById("refreshBtn").onclick=()=>{
@@ -4815,7 +4853,7 @@ function onTabActivate(tab){
     if(typeof lrInit==='function') lrInit();
     return;
   }
-  if(tab==="watch"){ ensureAllSectors().then(()=>{ renderWatchChips(); refreshWatch(); }); }
+  if(tab==="watch"){ renderWatchChips(); refreshWatch(); ensureAllSectors(); }
   else if(tab==="stock"){ ensureECharts(()=>{
     if(STOCK_MODE==='cmp') refreshCompare();
     else if(curStock){ if(STOCK_MODE==='rt') refreshRt(); else refreshStock(); } }); }
@@ -5391,15 +5429,28 @@ renderBlocked();
 let ALL_SECTORS=null, WATCH=null;
 try{ WATCH=JSON.parse(localStorage.getItem('td_watch')||'[]'); }catch(e){ WATCH=[]; }
 function saveWatch(){ try{ localStorage.setItem('td_watch',JSON.stringify(WATCH)); }catch(e){} }
+let menuRetry=0;
 async function ensureAllSectors(){
-  if(ALL_SECTORS) return ALL_SECTORS;
-  const [cRes,iRes]=await Promise.all([fetchAllSectors(false),fetchAllSectors(true)]);
-  const concept=cRes.list, industry=iRes.list;
-  const map=new Map();
-  concept.forEach(r=>map.set(r[0],{code:r[0],name:r[1],kind:'概念'}));
-  industry.forEach(r=>{ if(!map.has(r[0])) map.set(r[0],{code:r[0],name:r[1],kind:'行业'}); });
-  ALL_SECTORS=[...map.values()];
-  return ALL_SECTORS;
+  if(ALL_SECTORS&&Date.now()<menuRetry)return ALL_SECTORS;
+  return sharedFlow('watch-menu',async()=>{
+    const map=new Map();
+    const replies=await Promise.allSettled([fetchAllSectors(false),fetchAllSectors(true)]);
+    let complete=true;
+    for(const [i,result] of replies.entries()){
+      const kind=i?'行业':'概念';
+      if(result.status!=='fulfilled'||!result.value?.list?.length){
+        complete=false;
+        for(const saved of ALL_SECTORS||[])if(saved.kind===kind&&!map.has(saved.code))map.set(saved.code,saved);
+        continue;
+      }
+      for(const [code,name] of result.value.list){
+        if(!map.has(code))map.set(code,{code,name,kind});
+      }
+    }
+    ALL_SECTORS=[...map.values()];
+    menuRetry=Date.now()+(complete?300000:30000);
+    return ALL_SECTORS;
+  });
 }
 function renderWatchChips(){
   const box=document.getElementById("watchChips");
@@ -5442,6 +5493,7 @@ function debounceSector(q){
   if(q.length<1){ hideSectorSuggest(); return; }
   _secT=setTimeout(()=>{
     ensureAllSectors().then(list=>{
+      if(_secInp.value.trim()!==q)return;
       const ql=q.toLowerCase();
       const hits=list.filter(s=>s.name.toLowerCase().includes(ql)||s.code.includes(q));
       /* 前缀命中优先、名字短的优先 —— 搜「半导体」时把「半导体」本身排在「第三代半导体」前面 */
@@ -5467,7 +5519,7 @@ async function refreshWatch(){
   try{
     const wanted=WATCH.slice(), base=histBase(), notes=[];
     const needChoice=wanted.some(w=>/^B_[0-9]+$/.test(w.code));
-    const daily=needChoice?fetchT(base+'/v1/choice/snapshot/flow',9000).then(r=>r.json()).catch(()=>null):Promise.resolve(null);
+    const daily=needChoice?marketJson(base+'/v1/choice/snapshot/flow',9000).catch(()=>null):Promise.resolve(null);
     const seriesList=[], pending=wanted.filter(w=>!/^B_[0-9]+$/.test(w.code));
     async function nextCurve(){
       while(pending.length){
@@ -5489,9 +5541,6 @@ async function refreshWatch(){
     if(wanted.map(w=>w.code).join()!==WATCH.map(w=>w.code).join()){setTimeout(refreshWatch,0);return;}
     seriesList.sort((a,b)=>b[2]-a[2]);
     const now=chanceNowCN();
-    /* 空分时数组上直接取 [len-1][0] 会抛错 → 整个自选板块渲染崩 */
-    const f0=seriesList.length?seriesList[0][1]:null;
-    const lastT=(f0&&f0.length)?f0[f0.length-1][0]:"—";
     document.getElementById("watchsvg").innerHTML=renderWatchSVG(seriesList,"自选板块资金流（累计·亿元，各来源口径见图例）");
     WATCHCHART=LASTCHART;
     const times=seriesList.map(r=>r[1][r[1].length-1][0]).sort();
@@ -5936,8 +5985,7 @@ async function klFetchBatch(codes){
     const tens=[], back={};
     for(const c of chunk){ const s=splitSymbol(c); if(s){ tens.push(s.tencent); back[s.tencent]=c; } }
     if(!tens.length) continue;
-    const r=await fetch(base+'/v1/kl?codes='+tens.join(',')+'&n=800',{cache:'no-store'});
-    const j=await r.json();
+    const j=await marketJson(base+'/v1/kl?codes='+tens.join(',')+'&n=800',15000);
     if(!j||!j.ok||!j.kl) throw new Error((j&&j.error)||'取数失败');
     for(const ten in j.kl){
       const c=back[ten], b=j.kl[ten];
@@ -5995,18 +6043,37 @@ async function chanceVerifyOne(code,preBars){
   for(const p of ((ch&&ch.points)||[])){ if(p.i===yi && String(p.type).charAt(0)==='B') return true; }
   return false;
 }
-/* 复核调度：每批 8 只并发（calcChan 要吃 800 根，一次开太多会卡住界面）。
-   取数由 chanceVerifyOne 自己负责（直连腾讯优先、服务端兜底）。 */
+/* 保留直连成功的日线。每批中缺失的代码合并为一次中转，取数失败单列。 */
 async function chanceVerify(list,onProg){
-  /* ⚠ 复核是**逐只拉 800 根日线**（准备阶段只拉 8 根判局部低点，两者不是同一份数据），
-     所以这一段的时间几乎全花在网络等待上 —— 主线程反而是空闲的（await 会让出去）。
-     因此并发从 8 提到 12：请求更快排完，用户少等；计算量（calcChan）很小、不是瓶颈。 */
   const out=[], CONC=12;
+  let missing=0;
   for(let i=0;i<list.length;i+=CONC){
     const chunk=list.slice(i,i+CONC);
-    const rs=await Promise.all(chunk.map(function(x){ return chanceVerifyOne(x.code); }));
-    chunk.forEach(function(x,k){ if(rs[k]) out.push(x); });
-    if(onProg) onProg(Math.min(i+CONC,list.length), list.length, out);
+    const codes=[...new Set(chunk.map(x=>x.code))], bars=new Map(), valid=new Map();
+    const usable=data=>Array.isArray(data)&&data.length>0&&data.every(row=>row&&row.t!=null);
+    await Promise.all(codes.map(async code=>{
+      const symbol=splitSymbol(code);
+      if(!symbol)return;
+      try{
+        const response=await txKline(symbol.tencent,'day',800);
+        if(usable(response?.data))bars.set(code,response.data);
+      }catch(e){}
+    }));
+    const need=codes.filter(code=>!bars.has(code)&&splitSymbol(code));
+    if(need.length){
+      try{
+        const batch=await klFetchBatch(need);
+        for(const code of need)if(usable(batch?.[code]))bars.set(code,batch[code]);
+      }catch(e){ /* 中转失败不影响其他代码 */ }
+    }
+    for(const [code,series] of bars){
+      try{ valid.set(code,await chanceVerifyOne(code,series)); }catch(e){}
+    }
+    for(const item of chunk){
+      if(!valid.has(item.code))missing++;
+      else if(valid.get(item.code))out.push(item);
+    }
+    if(onProg)onProg(Math.min(i+CONC,list.length),list.length,out,missing);
   }
   return out;
 }
@@ -6254,6 +6321,7 @@ async function chanceKlineToggle(row,code,name){
   }
 }
 async function chanceScan(){
+  let unverified=0;
   if(CHANCE.busy) return; CHANCE.busy=true;
   /* 复核阶段「画到一半」的节流时间戳（见下面 chanceVerify 的回调） */
   let _lastPaint=0;
@@ -6327,9 +6395,10 @@ async function chanceScan(){
       if(!raw.length){ box.innerHTML='<div class="empty">'+day.slice(4,6)+'/'+day.slice(6,8)+' 那天没有顶上来的标的 —— 下一轮自动再扫</div>';
         if(hint) hint.textContent='最新一根 '+day+' · 粗筛 0 只 · '+hhmm; CHANCE.busy=false; return; }
       if(hint) hint.textContent='复核 '+raw.length+' 只（跑图上同一套缠论标注）…';
-      const hit=await chanceVerify(raw,function(d,n,ok){
+      const hit=await chanceVerify(raw,function(d,n,ok,missing){
+        unverified=missing;
         if(hint) hint.textContent='复核 '+d+'/'+n+'（图上确认 '+ok.length+' 只）…';
-        /* ⚠ 节流：复核每批（8 只）都重排一次整张表，扫描期间会明显发顿（用户反馈「卡卡的」）。
+        /* ⚠ 节流：复核每批（12 只）都重排一次整张表，扫描期间会明显发顿（用户反馈「卡卡的」）。
            改成最多 400ms 画一次，且只画当前最新的完整结果。 */
         if(ok.length && Date.now()-_lastPaint>400){ _lastPaint=Date.now(); chanceRender(ok.slice().sort(function(a,b){ return b.chg-a.chg; })); }
       });
@@ -6339,6 +6408,10 @@ async function chanceScan(){
       else chanceRender(hit);
       if(tm) tm.textContent=chanceStamp(hit.length,hhmm);
       if(hint) hint.textContent='最新一根 '+day+'（'+day.slice(4,6)+'/'+day.slice(6,8)+'）· 共 '+list.length+' 只 → 粗筛 '+raw.length+' → 图上确认 '+hit.length;
+      if(unverified){
+        if(hint)hint.textContent+=' · '+unverified+' 只日线未取到，复核不完整';
+        if(!hit.length)box.textContent='日线不完整，本轮暂无已确认结果';
+      }
       CHANCE.busy=false; return;
     }
     /* 自选股 / 选股器这条腿的「昨日」走「最后一根非今天」的位置规则，
@@ -6372,9 +6445,10 @@ async function chanceScan(){
     let hit=raw;
     if(raw.length){
       if(hint) hint.textContent='复核 '+raw.length+' 只（跑图上同一套缠论标注）…';
-      hit=await chanceVerify(raw,function(d,n,ok){
+      hit=await chanceVerify(raw,function(d,n,ok,missing){
+        unverified=missing;
         if(hint) hint.textContent='复核 '+d+'/'+n+'（图上确认 '+ok.length+' 只）…';
-        /* ⚠ 节流：复核每批（8 只）都重排一次整张表，扫描期间会明显发顿（用户反馈「卡卡的」）。
+        /* ⚠ 节流：复核每批（12 只）都重排一次整张表，扫描期间会明显发顿（用户反馈「卡卡的」）。
            改成最多 400ms 画一次，且只画当前最新的完整结果。 */
         if(ok.length && Date.now()-_lastPaint>400){ _lastPaint=Date.now(); chanceRender(ok.slice().sort(function(a,b){ return b.chg-a.chg; })); }
       });
@@ -6392,6 +6466,10 @@ async function chanceScan(){
     const t=chanceNowCN(), hhmm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
     if(tm) tm.textContent=chanceStamp(hit.length,hhmm);
     if(hint) hint.textContent='昨日 '+pdTxt+' · 有效 '+used+'/'+list.length+' 只 → 粗筛 '+raw.length+' 只 → 图上确认 '+hit.length+' 只 · 每 5 分钟自动再扫';
+    if(unverified){
+      if(hint)hint.textContent+=' · '+unverified+' 只日线未取到，复核不完整';
+      if(!hit.length)box.textContent='日线不完整，本轮暂无已确认结果';
+    }
   }catch(e){
     CHANCE.hits=[];
     if(tm)tm.textContent='扫描失败';
@@ -8129,6 +8207,7 @@ async function chanceScanAll(){
       +((liveStale>0)?(' · 跳过非当日/停牌 '+liveStale+' 只'):'');
   }
   const srcTxt=hasToday? 'Tushare 今日' : '实时行情今日';
+  let unverified=0;
   let hit=chanceAllRaw(days,bars,names,todayMap);
   const roughCount=hit.length;
   if(hint) hint.textContent='全市场 '+days.length+' 天（'+(days||[]).join(' / ')+'）· 顶破那根取「'+srcTxt+'」'
@@ -8136,7 +8215,8 @@ async function chanceScanAll(){
   /* 复核：粗筛只是必要条件，最终以「图上真的有买点标签」为准（见 chanceVerifyOne 注释）。 */
   if(hit.length){
     if(hint) hint.textContent='复核 '+hit.length+' 只（跑图上同一套缠论标注，目标日 '+fmtD(dayY)+'）…';
-    hit=await chanceVerify(hit,function(d,n,ok){
+    hit=await chanceVerify(hit,function(d,n,ok,missing){
+      unverified=missing;
       if(hint) hint.textContent='复核 '+d+'/'+n+'（图上确认 '+ok.length+' 只）…';
       if(ok.length) chanceRender(ok.slice().sort(function(a,b){ return b.chg-a.chg; }));
     });
@@ -8147,6 +8227,10 @@ async function chanceScanAll(){
   if(tm) tm.textContent=chanceStamp(hit.length,hh2);
   if(hint)hint.textContent=fmtD(dayT)+' 对比 '+fmtD(dayY)+' · '+srcTxt+' · 粗筛 '+roughCount+' 只 · 图上确认 '+hit.length+' 只 · 本轮结束';
   if(!hit.length) box.textContent=roughCount?'本轮有粗筛候选，未取得图上买点确认':'本轮可用行情中没有符合粗筛条件的标的';
+  if(unverified){
+    if(hint)hint.textContent+=' · '+unverified+' 只日线未取到，复核不完整';
+    if(!hit.length)box.textContent='日线不完整，本轮暂无已确认结果';
+  }
   return hit;
 }
 (async function(){
@@ -12399,7 +12483,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     const t=+m[1]*60 + +m[2];
     if(t>minute+1||t<570||(t>690&&t<780))return ['分时时间异常，请核对时钟与数据源','warn'];
     const lag=minute-t-(minute>=780&&t<=690?90:0);
-    return ['首条板块曲线截至 '+time+(lag>=5?'，落后 '+lag+' 个交易分钟':'，仅核对时分'),lag>=5?'warn':''];
+    return ['所示分时中最早的末点为 '+time+(lag>=5?'，落后 '+lag+' 个交易分钟':'，仅核对时分'),lag>=5?'warn':''];
   }
   function tick(){
     const [message,level]=flow();
