@@ -1327,7 +1327,7 @@ async function takeFirstFlow(url){
   </div>
 
   <div class="two-col">
-   <div class="panel"><h3>累计净流入榜<span style="font-size:11px;color:#a5abb4;font-weight:400;margin-left:8px">（点板块名看成分股，✕ 为屏蔽）</span></h3><table id="lb"><tr><td class="empty">加载中…</td></tr></table></div>
+   <div class="panel"><h3>累计净流入榜<span id="flowRankHint" style="font-size:11px;color:#a5abb4;font-weight:400;margin-left:8px">（点板块名看成分股，✕ 为屏蔽）</span></h3><table id="lb"><tr><td class="empty">加载中…</td></tr></table></div>
    <div class="panel"><h3 id="anomh">⚡ 近 5 分钟异动（Δ净流入）</h3><div id="anom"><div class="empty">加载中…</div></div></div>
   </div>
 
@@ -2036,6 +2036,10 @@ let SEC_SRC = 'em';
 
 const accept = n => {
   if (BLOCKED.has(cleanName(n))) return false;
+  /* Choice 已按源表中的 industry 分类。申万一级名称不能再套用东财二级白名单。 */
+  if(SEC_SRC==='choice'&&CFG.industry){
+    return typeof n==='string'&&n.trim()!==''&&!BLOCKED.has(n.replace(/[(（]申万[)）]$/,''));
+  }
   /* 新浪那套代码表（行业 48 / 概念 175）本身已是筛过的真板块，只需再用篮子表挡一道；
      东财那套（496 行业 / 504 概念）混杂大量统计分类，行业必须走申万白名单。 */
   if (SEC_SRC === 'sina'||SEC_SRC==='dc') return !isBasket(n);
@@ -2567,7 +2571,7 @@ async function refresh(){
     /* 非交易时段（周末 / 次日开盘前）分时通常拿不到 → 用「留存」的最近一份顶上：
        榜单/卡片照旧用当日累计值（curr），只有曲线用留存的，标题会标注留存日期。
        ⚠ 开盘后（tradingNow）绝不用留存 —— 否则会把上一交易日的分时当成今天的。 */
-    const held=sec.rankOnly||tradingNow(now)||!sec.fresh?null:keepPick(keepDay(now));
+    const held=sec.rankOnly||(sec.src==='choice'&&CFG.industry)||tradingNow(now)||!sec.fresh?null:keepPick(keepDay(now));
     let heldUsed="";
     const freshBy={};
     for(const [n,s,c] of got){
@@ -2606,10 +2610,16 @@ async function refresh(){
       const hint=sec.day?('东财 '+sec.day+' 收盘榜 · 日频数据不含分时曲线'):'东财主力净流入榜 · 榜单模式';
       document.getElementById('chartsvg').textContent=hint+'。点击“返回分时”查看分时曲线。';
     }
+    if(sec.src==='choice'&&CFG.industry){
+      document.getElementById('chartsvg').textContent='Choice 行业收盘榜 · '+(sec.day||'最近收盘')+'。申万一级行业仅有日频数据，暂无同口径分时。';
+    }
     const lin=seriesList.filter(r=>r[2]>=0).slice(0,CFG.top);
     const lout=seriesList.filter(r=>r[2]<0).slice(-CFG.top).reverse();
     let h="";
-    const row=(r,arrow)=>`<tr><td>${arrow} <span class="secname" data-code="${r[3]}" data-nm="${r[0]}" title="查看该板块成分股">${r[0]}</span></td>`
+    const choiceRank=sec.src==='choice';
+    document.getElementById("flowRankHint").textContent=choiceRank?'（Choice 收盘快照，✕ 为屏蔽）':'（点板块名看成分股，✕ 为屏蔽）';
+    const rankName=r=>choiceRank?esc(r[0]):'<span class="secname" data-code="'+r[3]+'" data-nm="'+r[0]+'" title="查看该板块成分股">'+r[0]+'</span>';
+    const row=(r,arrow)=>`<tr><td>${arrow} ${rankName(r)}</td>`
       +`<td class="v ${arrow==='▲'?'in':'out'}">${fmt(r[2])}</td>`
       +`<td class="x"><span class="b" data-n="${r[0]}" title="屏蔽此板块">✕</span></td></tr>`;
     lin.forEach(r=>h+=row(r,"▲"));
@@ -2948,6 +2958,7 @@ function histLoad(day){
       let h='';
       lin.forEach(function(r){ h+='<tr><td>▲ '+r[0]+'</td><td class="v in">'+fmt(r[2])+'</td><td class="x"></td></tr>'; });
       lout.forEach(function(r){ h+='<tr><td>▼ '+r[0]+'</td><td class="v out">'+fmt(r[2])+'</td><td class="x"></td></tr>'; });
+      document.getElementById('flowRankHint').textContent='（历史回看）';
       const lb=document.getElementById('lb'); if(lb) lb.innerHTML=h||'<tr><td class="empty">—</td></tr>';
       const st=document.getElementById('status'); if(st) st.textContent='📅 历史回看 '+day+(j.src==='sina'?' · 新浪净流入 · 15:00':'')+'（非实时，点「● 实时」回来）';
     })
