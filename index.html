@@ -13,6 +13,16 @@ function chanceNowCN(ms=Date.now()){
     toLocaleTimeString:(locale,options)=>instant.toLocaleTimeString(locale,{...options,timeZone:'Asia/Shanghai',hour12:false})
   };
 }
+const TRADE26 = "0105,0106,0107,0108,0109,0112,0113,0114,0115,0116,0119,0120,0121,0122,0123,0126,0127,0128,0129,0130,0202,0203,0204,0205,0206,0209,0210,0211,0212,0213,0224,0225,0226,0227,0302,0303,0304,0305,0306,0309,0310,0311,0312,0313,0316,0317,0318,0319,0320,0323,0324,0325,0326,0327,0330,0331,0401,0402,0403,0407,0408,0409,0410,0413,0414,0415,0416,0417,0420,0421,0422,0423,0424,0427,0428,0429,0430,0506,0507,0508,0511,0512,0513,0514,0515,0518,0519,0520,0521,0522,0525,0526,0527,0528,0529,0601,0602,0603,0604,0605,0608,0609,0610,0611,0612,0615,0616,0617,0618,0622,0623,0624,0625,0626,0629,0630,0701,0702,0703,0706,0707,0708,0709,0710,0713,0714,0715,0716,0717,0720,0721,0722,0723,0724,0727,0728,0729,0730,0731,0803,0804,0805,0806,0807,0810,0811,0812,0813,0814,0817,0818,0819,0820,0821,0824,0825,0826,0827,0828,0831,0901,0902,0903,0904,0907,0908,0909,0910,0911,0914,0915,0916,0917,0918,0921,0922,0923,0924,0928,0929,0930,1008,1009,1012,1013,1014,1015,1016,1019,1020,1021,1022,1023,1026,1027,1028,1029,1030,1102,1103,1104,1105,1106,1109,1110,1111,1112,1113,1116,1117,1118,1119,1120,1123,1124,1125,1126,1127,1130,1201,1202,1203,1204,1207,1208,1209,1210,1211,1214,1215,1216,1217,1218,1221,1222,1223,1224,1225,1228,1229,1230,1231".split(",");
+/* 上交所 2026-12-24 发布的 2027 年休市安排。周末调休仍休市。 */
+const CLOSED27=new Set(['0101','0205','0208','0209','0210','0211','0212','0405','0503','0504','0505','0609','0915','1001','1004','1005','1006','1007']);
+function publishedMarketOpen(d){
+  if(d.getDay()===0||d.getDay()===6)return false;
+  const key=String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0');
+  if(d.getFullYear()===2026)return TRADE26.includes(key);
+  if(d.getFullYear()===2027)return !CLOSED27.has(key);
+  return null;
+}
 /* 仅复用当前导航对应的一次首屏请求。日盘内不预取，不写行情缓存。 */
 var initialCloseRequest=null;
 async function takeFirstFlow(url){
@@ -25,7 +35,7 @@ async function takeFirstFlow(url){
   try{
     if(!/^https?:$/.test(location.protocol))return;
     const now=chanceNowCN(), h=now.getHours()*60+now.getMinutes();
-    const snapshot=h<570||now.getDay()===0||now.getDay()===6;
+    const snapshot=h<570||publishedMarketOpen(now)===false;
     const base=('https://api.'+'conglingkaishi3674.com');
     if(!snapshot&&h<915){
       const link=document.createElement('link');link.rel='preconnect';link.crossOrigin='anonymous';link.href=base;
@@ -2003,7 +2013,6 @@ const CFG = {
   hostIdx:0,
   get host(){ return this.hosts[this.hostIdx]; }
 };
-const TRADE26 = "0105,0106,0107,0108,0109,0112,0113,0114,0115,0116,0119,0120,0121,0122,0123,0126,0127,0128,0129,0130,0202,0203,0204,0205,0206,0209,0210,0211,0212,0213,0224,0225,0226,0227,0302,0303,0304,0305,0306,0309,0310,0311,0312,0313,0316,0317,0318,0319,0320,0323,0324,0325,0326,0327,0330,0331,0401,0402,0403,0407,0408,0409,0410,0413,0414,0415,0416,0417,0420,0421,0422,0423,0424,0427,0428,0429,0430,0506,0507,0508,0511,0512,0513,0514,0515,0518,0519,0520,0521,0522,0525,0526,0527,0528,0529,0601,0602,0603,0604,0605,0608,0609,0610,0611,0612,0615,0616,0617,0618,0622,0623,0624,0625,0626,0629,0630,0701,0702,0703,0706,0707,0708,0709,0710,0713,0714,0715,0716,0717,0720,0721,0722,0723,0724,0727,0728,0729,0730,0731,0803,0804,0805,0806,0807,0810,0811,0812,0813,0814,0817,0818,0819,0820,0821,0824,0825,0826,0827,0828,0831,0901,0902,0903,0904,0907,0908,0909,0910,0911,0914,0915,0916,0917,0918,0921,0922,0923,0924,0928,0929,0930,1008,1009,1012,1013,1014,1015,1016,1019,1020,1021,1022,1023,1026,1027,1028,1029,1030,1102,1103,1104,1105,1106,1109,1110,1111,1112,1113,1116,1117,1118,1119,1120,1123,1124,1125,1126,1127,1130,1201,1202,1203,1204,1207,1208,1209,1210,1211,1214,1215,1216,1217,1218,1221,1222,1223,1224,1225,1228,1229,1230,1231".split(",");
 
 /* 篮子过滤 */
 const BLOCK = ["融资融券","富时","罗素","MSCI","标普","道琼斯","股通","北向","北上",
@@ -2406,19 +2415,15 @@ function scanAnom(curr,prev,rank,floor){if(!prev)return [[],[]];const ds=[];
 
 /* ================= 状态 ================= */
 function pad2(n){return (n<10?"0":"")+n;}
-/* 交易日历：2026 年用精确表；之后年份 = 工作日 + 实时行情日期自校准。
-   A 股周末永不交易，工作日近似的唯一误差是「工作日法定休市」（每年约 20 天）。
-   校准法：交易日 9:35 后，上证指数最新报价的日期若 ≠ 今天 ⇒ 今日休市。
-   由 calibCalendar() 开局 + 每 10 分钟拉一次 qt.gtimg 报价（脚本注入，无跨域问题），
-   失败时保持上一次结果，不影响任何数据与指标，只影响状态徽标和「盘中才计异动」开关。 */
-const CALIB={noTrade:false,done:false};
+/* 已发布的交易日历优先。未覆盖年份的工作日，9:35 后按当日指数日期校准。 */
+const CALIB={noTrade:false,done:false,day:''};
 function isTradingDay(d){
-  const key=pad2(d.getMonth()+1)+pad2(d.getDate());
-  if(d.getFullYear()===2026) return TRADE26.includes(key);
-  if(d.getDay()>=1&&d.getDay()<=5) return !CALIB.noTrade;
-  return false;
+  const known=publishedMarketOpen(d);
+  if(known!==null)return known;
+  return !(CALIB.noTrade&&CALIB.day===keepDay(d));
 }
 function calibCalendar(){
+  if(publishedMarketOpen(chanceNowCN())!==null)return;
   try{
     var s=document.createElement("script");
     s.src="https://qt.gtimg.cn/q=sh000001&r="+Date.now();
@@ -2429,9 +2434,11 @@ function calibCalendar(){
         var now=chanceNowCN();
         var td=now.getFullYear()+pad2(now.getMonth()+1)+pad2(now.getDate());
         var mins=now.getHours()*60+now.getMinutes();
-        CALIB.noTrade=(now.getFullYear()!==2026)&&(now.getDay()>=1&&now.getDay()<=5)
-                      &&mins>=575&&qd&&qd!==td;              // 9:35 后报价仍停在往日 ⇒ 今日休市
-        CALIB.done=true;
+        if(publishedMarketOpen(now)===null&&/^20\d{6}$/.test(qd)){
+          CALIB.day=keepDay(now);
+          CALIB.noTrade=mins>=575&&qd<td;
+          CALIB.done=true;
+        }
       }catch(e){}
       if(window.v_sh000001){ try{ delete window.v_sh000001; }catch(e){ window.v_sh000001=undefined; } }
       s.remove();
