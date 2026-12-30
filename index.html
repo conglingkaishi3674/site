@@ -6861,6 +6861,18 @@ function dbRender(j){
 }
 /* 取某一天的数据；周末/节假日/还没发布都返回 null。
    两个页签各取各的：股指期货持仓走中金所，龙虎榜走交易所披露（经我们自己的服务转取）。 */
+function dbSession(ds,step){
+  for(let i=0;i<20;i++){
+    const date=new Date(+ds.slice(0,4),+ds.slice(4,6)-1,+ds.slice(6,8),12);
+    if(publishedMarketOpen(date)!==false)return ds;
+    ds=dbShift(ds,step);
+  }
+  throw Error('未找到有效交易日');
+}
+function dbLastClose(now){
+  const day=keepDay(now).replace(/-/g,'');
+  return dbSession(now.getHours()<15?dbShift(day,-1):day,-1);
+}
 async function dbFetchOne(d){
   if(DB.tab==='lhb'){
     const r=await fetch(dbBase()+'/v1/lhb?date='+d+'&_='+Date.now(),{cache:'no-store'})
@@ -6913,27 +6925,27 @@ async function dbLoad(dir){
   if(DB.tab==='etf'){ await dbLoadEtf(gen, dir); if(gen===DB.gen) DB.busy=false; return; }
   const hint=document.getElementById('dbHint'), box=document.getElementById('dbBody');
   const sel=document.getElementById('dbProduct'); if(sel) DB.product=sel.value;
-  const today=dbToday();
+  const today=dbLastClose(chanceNowCN());  /* 期指持仓和龙虎榜均为盘后数据 */
   try{
     if(hint) hint.textContent='取数中…';
-    let d=(DB.date&&dir)?dbShift(DB.date,dir):today;
+    let d=(DB.date&&dir)?dbSession(dbShift(DB.date,dir),dir):today;
     if(!DB.date) dir=-1;                                   // 没有基准日：一律往前找
     if(dir>0&&d>today){ if(hint) hint.textContent='已是最新交易日（'+dbPretty(DB.date)+'）'; if(gen===DB.gen) DB.busy=false; return; }
     const step=dir>0?1:-1;
     let j=null, n=0, part=null;
-    while(n<10){                                           // 最多试 10 天，跨周末/短假都够
+    while(n<10){                                           // 最多试 10 个交易日
       if(step>0&&d>today) break;                           // 不往未来翻
       const r=await dbFetchOne(d);
       if(gen!==DB.gen) return;                             // 期间切了页签 → 立刻停手
       /* 半成品（席位明细还没出完）先记下、继续往前找完整的那天 ——
          但要是 10 天里只有半成品，就把最近那份摆出来（下面的提示条会说明）。 */
-      if(r){ if(!r.__partial){ j=r; break; } if(!part) part=r; }
-      d=dbShift(d,step); n++;
+      if(r&&String(r.date)===d){ if(!r.__partial){ j=r; break; } if(!part) part=r; }
+      d=dbSession(dbShift(d,step),step); n++;
     }
     if(!j&&part) j=part;
     if(!j){
-      if(step<0) box.innerHTML='<div class="empty">往前找了 10 天都没取到（可能还没发布，或不是交易日）</div>';
-      if(hint) hint.textContent=step>0?'往后找了 10 天也没有数据':'取数失败';
+      if(step<0) box.innerHTML='<div class="empty">往前找了 10 个交易日都没取到（可能还没发布，或不是交易日）</div>';
+      if(hint) hint.textContent=step>0?'该方向没有已公布的数据':'取数失败';
       if(gen===DB.gen) DB.busy=false; return;
     }
     DB.date=j.date; DB.last=j; dbCacheSet(DB.tab,j);
@@ -12422,7 +12434,13 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   }
   tick();
   if(typeof window.setInterval==='function')window.setInterval(tick,30000);
-  trigger.onclick=()=>{refresh();dlg.showModal()};
+  if(typeof window.MutationObserver==='function'){
+    const observer=new window.MutationObserver(tick);
+    for(const node of [status,document.getElementById('lastt')]){
+      if(node)observer.observe(node,{childList:true,subtree:true,characterData:true});
+    }
+  }
+  trigger.onclick=()=>{tick();refresh();dlg.showModal()};
   dlg.querySelector('footer button').onclick=refresh;
 })("20261229");</script></body>
 </html>
