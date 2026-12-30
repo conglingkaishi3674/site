@@ -2474,10 +2474,23 @@ let lastFlowOk=0;   // 上次板块资金流抓取发起时刻，供后台保活
 /* 板块数据源为分钟级更新，盘中 60 秒一拉足够实时；盘后数据不变，退回 5 分钟省请求。
    非交易日（周末/长假）数据**完全不会变**，再拉就是白打上游配额 → 拉长到 30 分钟：
    既不每 5 分钟打一次注定失败的请求，又能在「假期结束 / 数据补发」后自动接上新数据。 */
-function flowIntervalSec(){
-  const d=chanceNowCN();
+function flowIntervalSec(d=chanceNowCN()){
   if(!isTradingDay(d)) return 1800;
   return tradingNow(d) ? 60 : 300;
+}
+/* 首次失败仍保留重试，跨开盘时不沿用盘前或午休的长倒计时。 */
+function nextFlowAt(ms=Date.now(),started=ms){
+  const d=chanceNowCN(ms),normal=ms+flowIntervalSec(d)*1000;
+  if(!isTradingDay(d))return normal;
+  if(tradingNow(d)){
+    if(!tradingNow(chanceNowCN(started)))return ms+5000;
+    return normal;
+  }
+  const minute=d.getHours()*60+d.getMinutes();
+  const opens=minute<570?570:minute<780?780:0;
+  if(!opens)return normal;
+  const startOfDay=ms-((ms+28800000)%86400000);
+  return Math.min(normal,startOfDay+opens*60000+5000);
 }
 function fmt(v){return (v>=0?"+":"")+v.toFixed(1)+"亿";}
 /* ---- 数字瘦身：按数量级自适应位数，杜绝 1308.0033333 这类长尾小数 ---- */
@@ -2539,6 +2552,7 @@ async function refresh(){
     }
     if(HIST.cur||HIST.busy)return;
     if(!sec.list){ for(const id of ['lb','chartsvg','anom','cardIn','cardOut','cardInMeta','cardOutMeta','cardAnom','cardAnomMeta','cardBreadth','cardBreadthMeta','lastt','updated','modTime']){const el=document.getElementById(id);if(el)el.textContent='暂无可核验数据';} HISTORY.length=0;throw sec.err||new Error('无可核验的板块数据');}
+    if(sec.src==="choice"&&tradingNow(chanceNowCN()))sec.fresh=false;
     const sectors=sec.list;
     /* 板块名单来自哪套代码体系，分时就得跟着走同一套（BK**** 与 new_、gn_ 前缀不通用） */
     SEC_SRC=sec.src==='sina'?'sina':sec.rankOnly?'dc':sec.src==='choice'?'choice':'em';
@@ -2638,11 +2652,10 @@ async function refresh(){
     document.getElementById("updated").textContent=now.toLocaleTimeString("zh-CN");
     document.getElementById("lastt").textContent=lastT;
     document.getElementById("modTime").innerHTML=`${sec.fresh?"更新":"检查"} ${now.toLocaleTimeString("zh-CN")}<br>${sec.fresh?"截至 "+lastT+" · "+stxt:note}`;
-    nextAt=Date.now()+flowIntervalSec()*1000;
   }catch(e){
     if(HIST.cur||HIST.busy)return;
     document.getElementById("status").textContent="❌ 抓取失败："+e.message+"（中转与直连均未成功，稍后会自动重试）";
-  }finally{busy=false;}
+  }finally{busy=false;nextAt=nextFlowAt(Date.now(),lastFlowOk);}
 }
 /* ---------- 历史回看：服务端每日存档（服务器抓不到东财，改由浏览器回传；见 _choice_api.py） ---------- */
 /* 新浪缺项单列；东财同名概念仅作独立收盘参照，绝不加入新浪排名或画成分时。 */
@@ -2944,7 +2957,7 @@ function tick(){if(nextAt){let s=Math.max(0,Math.round((nextAt-Date.now())/1000)
   document.getElementById("countdown").textContent=Math.floor(s/60)+"分"+pad2(s%60)+"秒";
   /* 到点后立即重置 nextAt：否则在个股/自选页 nextAt 永远停在过期状态，
      tick 会每秒 dispatchRefresh 一次 → K 线每秒重绘 → tooltip 悬停 1 秒就消失 */
-  if(s<=0&&!busy){ nextAt=Date.now()+flowIntervalSec()*1000; dispatchRefresh(); }}}
+  if(s<=0&&!busy){ nextAt=nextFlowAt(); dispatchRefresh(); }}}
 
 /* tab 切换 */
 function activeTab(){const b=document.querySelector(".tab-btn.active");return b?b.dataset.tab:"stock";}
@@ -2970,7 +2983,7 @@ document.getElementById("refreshBtn").onclick=()=>{
   if(at==="news" && typeof newsLoad==='function') newsLoad(1);   // 消息面：忽略 30 秒节流，强制拉一次
   if(at!=="flow" && !busy) refresh();                   // 板块资金流后台也刷（成功后同样会校准 nextAt）
   /* 自选页打开时才加载对应分时，防止同一刷新发起两批请求。 */
-  if(!busy) nextAt=Date.now()+flowIntervalSec()*1000;   // 倒计时立刻重置
+  if(!busy) nextAt=nextFlowAt();   // 倒计时立刻重置
 };
 
 /* 主区留白同步：左留白 = 左栏宽 + 18，右留白 = 右栏宽 + 18（右栏在窄屏隐藏时按左栏宽算）。
